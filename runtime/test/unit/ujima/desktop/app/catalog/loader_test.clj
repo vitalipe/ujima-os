@@ -42,6 +42,15 @@
       (is (= [:good] (:order c)) "bad apps skipped loudly; the rest boot"))
     (fs/delete-tree root)))
 
+(deftest scan-keeps-previews-that-are-in-the-app-dir
+  (let [root (scan-root! {"sky"  {:kind :exec :label "Sky"  :exec ["s"] :previews ["night.png"]}
+                          "lost" {:kind :exec :label "Lost" :exec ["l"] :previews ["gone.png"]}})]
+    (spit (str (fs/path root "sky" "night.png")) "png")
+    (let [c (loader/load-catalog [root] "fallback-launcher.svg")]
+      (is (= [:sky] (:order c)) "a picture that is not there skips the app")
+      (is (= ["night.png"] (get-in c [:by-id :sky :previews]))))
+    (fs/delete-tree root)))
+
 (deftest scan-missing-root-is-an-empty-catalog
   (let [c (loader/load-catalog ["/nope/missing"] "fallback-launcher.svg")]
     (is (= [] (:order c)) "no app content can stop the session")))

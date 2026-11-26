@@ -54,6 +54,12 @@
   [id]
   (get-in (catalog/current) [:by-id id :icon]))
 
+(defn preview-path
+  "The path of ID's N-th preview picture; nil when it has none."
+  [id n]
+  (let [{:keys [dir previews]} (get-in (catalog/current) [:by-id id])]
+    (some->> (get previews n) (str dir "/"))))
+
 
 (defn- observe! []
   {:focused-ws (i3/focused-workspace)

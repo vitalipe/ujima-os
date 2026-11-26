@@ -19,9 +19,9 @@
 
 (deftest listing-projects-in-order-icon-as-resolved
   ;; :icon is whatever the loader resolved (a path on device) — no name defaulting here
-  (is (= [{:id :draw      :label "Draw"      :icon nil         :category nil :description nil :hidden false}
-          {:id :wikipedia :label "Wikipedia" :icon "wikipedia" :category nil :description nil :hidden false}
-          {:id :write     :label "Write"     :icon "write"     :category nil :description nil :hidden false}]
+  (is (= [{:id :draw      :label "Draw"      :icon nil         :previews [] :category nil :description nil :hidden false}
+          {:id :wikipedia :label "Wikipedia" :icon "wikipedia" :previews [] :category nil :description nil :hidden false}
+          {:id :write     :label "Write"     :icon "write"     :previews [] :category nil :description nil :hidden false}]
          (catalog/listing cat))))
 
 

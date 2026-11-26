@@ -8,6 +8,13 @@ version truth; branch names and build labels may disagree.
 
 ## [Unreleased]
 
+### Changed
+
+- The launcher shows the app under the pointer in place of the machine name, for launcher and dock
+  tiles alike: up to three pictures of it in turn (its icon when it has none), its name and its
+  one-line description. An app declares the pictures in app.edn as `:previews`, a list of picture
+  files in its dir.
+
 ### Fixed
 
 - Reading what each slot holds no longer writes to the slots. An open "New version" or Update

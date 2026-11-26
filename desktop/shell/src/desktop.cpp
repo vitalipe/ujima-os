@@ -66,11 +66,15 @@ void Desktop::fetchCatalog() {
         for (const QJsonValue& v : QJsonDocument::fromJson(reply->readAll()).object().value("apps").toArray()) {
             const QJsonObject a = v.toObject();
             const QString id = a.value("id").toString();
+            QStringList previews;
+            for (qsizetype i = 0; i < a.value("previews").toArray().size(); ++i)
+                previews << url(QString("assets/app-preview/%1/%2").arg(id).arg(i));
             apps << QVariantMap{{"id",       id},
                                 {"label",    a.value("label").toString(id)},
                                 {"category", a.value("category").toString()},
                                 {"description", a.value("description").toString()},
-                                {"icon",     url("assets/app-icon/" + id)}};
+                                {"icon",     url("assets/app-icon/" + id)},
+                                {"previews", previews}};
         }
         m_catalog = apps;
         m_hasCatalog = true;

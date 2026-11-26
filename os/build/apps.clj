@@ -118,7 +118,7 @@
 
 
 (defn stage-defaults!
-  "Stage each os/apps/<id> app onto the device: app.edn (+ its optional icon.svg) ->
+  "Stage each os/apps/<id> app onto the device: app.edn (+ its optional icon.svg and preview pictures) ->
    /ujima/apps/<id>/ (the scan root ujimad's boot catalog reads) and the optional
    rootfs/ tree overlaid onto / — first-run config, demo payloads, SPA builds; a path in
    the tree IS its destination. Staged /home/ujima + /ujima/apps paths become
@@ -139,6 +139,8 @@
       (let [icon (fs/path dir "icon.svg")]      ; the app dir owns its face (optional)
         (when (fs/exists? icon)
           ($! cp -a [(str icon)] [(str "/ujima/apps/" id "/icon.svg")])))
+      (doseq [picture (:previews (edn/read-string (slurp (str app-edn))))]
+        ($! cp -a [(str (fs/path dir picture))] [(str "/ujima/apps/" id "/" picture)]))
       (let [payload (fs/path dir "app")]        ; a :web-app's served build (optional)
         (when (fs/exists? payload)
           ($! cp -a [(str payload)] [(str "/ujima/apps/" id "/")]))))

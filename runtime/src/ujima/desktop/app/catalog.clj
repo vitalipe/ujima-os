@@ -31,11 +31,11 @@
 
 
 (defn listing
-  "[{:id :label :icon :category :description :hidden}] in catalog order."
+  "[{:id :label :icon :previews :category :description :hidden}] in catalog order."
   [catalog]
   (mapv (fn [id]
           (let [a (get-in catalog [:by-id id])]
-            {:id id :label (:label a) :icon (:icon a) :category (:category a)
+            {:id id :label (:label a) :icon (:icon a) :previews (vec (:previews a)) :category (:category a)
              :description (:description a) :hidden (boolean (:hidden a))}))
         (:order catalog)))
 

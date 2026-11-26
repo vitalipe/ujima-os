@@ -19,8 +19,11 @@
 
 
 (defn- validate-files!
-  "A web-app's :entry and a slash-relative argv[0] must exist under the app dir."
-  [{:keys [kind exec entry dir] :as spec}]
+  "A web-app's :entry, a slash-relative argv[0] and every preview picture must exist under the
+   app dir."
+  [{:keys [kind exec entry dir previews] :as spec}]
+  (when-let [missing (seq (remove #(fs/exists? (fs/path dir %)) previews))]
+    (throw (ex-info "preview picture not in app dir" {:missing (vec missing)})))
   (case kind
     :exec    (let [argv0 (first exec)]
                (when (and (str/includes? argv0 "/")

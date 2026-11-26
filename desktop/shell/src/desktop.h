@@ -13,7 +13,7 @@
 // layout, only where ujimad is (its own glyphs ship beside its QML).
 class Desktop : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QVariantList catalog    READ catalog    NOTIFY catalogChanged)    // {id, label, category, description, icon}
+    Q_PROPERTY(QVariantList catalog    READ catalog    NOTIFY catalogChanged)    // {id, label, category, description, icon, previews}
     Q_PROPERTY(bool         hasCatalog READ hasCatalog NOTIFY catalogChanged)
     Q_PROPERTY(QString      name       READ name       NOTIFY identityChanged)
     Q_PROPERTY(QString      serialTail READ serialTail NOTIFY identityChanged)

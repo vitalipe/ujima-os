@@ -1,8 +1,8 @@
 (ns schema.ujima.app
   "What an app.edn may say — the contract an app dir ships, as malli data. :kind picks the
    shape. The scan adds :id :dir :icon (and :class for the web kinds), the session adds :env —
-   none of those are authored. Only shape lives here: whether :entry or a relative argv[0]
-   exists on disk is the loader's check.")
+   none of those are authored. Only shape lives here: whether :entry, a relative argv[0] or a
+   preview picture exists on disk is the loader's check.")
 
 
 (def categories [:learn :explore :office :create :code :system])
@@ -11,9 +11,13 @@
   (into [:enum {:error/message "not a category ujima knows"}] categories))
 
 
+(def ^:private picture
+  [:re {:error/message "must be a .png or .jpg file name in the app dir"} #"^[^/]+\.(png|jpg)$"])
+
 (def ^:private common
   [[:label       [:string {:min 1}]]
    [:description {:optional true} [:string {:min 1}]]   ; one line, shown while the pointer rests on the app
+   [:previews    {:optional true} [:vector {:min 1 :max 3} picture]]   ; 16:9 pictures of the app, shown in turn
    [:category    {:optional true} category]
    [:hidden      {:optional true} :boolean]])
 

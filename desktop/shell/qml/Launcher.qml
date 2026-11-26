@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Window
 import "."
 
-// UjimaOS launcher (design turns 47a + 53a): the identity line, the description band, the category
-// grid. JUST the launcher — the top bar and dock are their own windows, this one fills the band i3 keeps
-// between them. The grid is built ONCE from the catalog; the identity line and the open-state come live
-// from ujimad's streams; the band follows the pointer (Hover.app), over the launcher and the dock alike.
+// UjimaOS launcher (design turns 47a + 54b): the identity line and the hint under it, which give way
+// to the header screen while the pointer is on an app, and the category grid. JUST the launcher — the
+// top bar and dock are their own windows, this one fills the band i3 keeps between them. The grid is
+// built ONCE from the catalog; the identity line and the open-state come live from ujimad's streams;
+// the header follows the pointer (Hover.app), over the launcher and the dock alike.
 Window {
     id: win
     visible: true
@@ -51,60 +52,80 @@ Window {
             .map(c => Object.assign({}, c, { apps: desktop.catalog.filter(a => a.category === c.key) }))
             .filter(c => c.apps.length > 0)
 
+        // the app under the pointer, held through the gap between two tiles so the header does
+        // not flicker, and kept while the screen fades out
+        property var last: null
+        property bool hovering: false
+        Connections {
+            target: Hover
+            function onAppChanged() {
+                if (!Hover.app) { leave.restart(); return }
+                leave.stop(); home.last = Hover.app; home.hovering = true
+            }
+        }
+        Timer { id: leave; interval: 140; onTriggered: home.hovering = false }
+
+        // 0 at rest, 1 with an app under the pointer: the header's two states and the way between
+        property real t: hovering ? 1 : 0
+        Behavior on t { NumberAnimation { duration: 320; easing.type: Easing.InOutCubic } }
+        function between(a, b) { return a + (b - a) * t }
+        property real grow: hovering ? 1 : 0      // the screen's own clock: it eases out
+        Behavior on grow { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+
         // identity: the machine's display name from the settings plane, its serial tail beside it
-        // (absent off-Pi — the field just stays empty)
+        // (absent off-Pi — the field just stays empty). With an app under the pointer it glides
+        // aside and shrinks to the small label above the app's name.
+        FontMetrics { id: big; font.family: Theme.font; font.weight: Font.Bold; font.pixelSize: home.small ? 38 : 44 }
         Row {
             id: ident
-            anchors { top: parent.top; topMargin: win.height <= 600 ? 14 : 22; horizontalCenter: parent.horizontalCenter }
-            spacing: 13
-            Image { source: "monitor-dot.svg"; width: 30; height: 30; sourceSize: Qt.size(30, 30); anchors.verticalCenter: parent.verticalCenter }
+            readonly property real restY: win.height <= 600 ? 14 : 22
+            x: home.between((home.width - width) / 2, stage.x + stage.labelX)
+            y: home.between(restY, stage.y + stage.labelY)
+            spacing: home.between(13, 8)
+            Image { source: "monitor-dot.svg"; width: home.between(30, stage.labelSize + 1); height: width; sourceSize: Qt.size(30, 30)
+                    anchors.verticalCenter: parent.verticalCenter }
             Text { id: machine; text: desktop.name !== "" ? desktop.name : "—"; color: Theme.text
-                   font.pixelSize: home.small ? 38 : 44; font.weight: Font.Bold; font.letterSpacing: -.6; font.family: Theme.font }
+                   font.pixelSize: Math.round(home.between(big.font.pixelSize, stage.labelSize))
+                   font.weight: home.t > .5 ? Font.DemiBold : Font.Bold
+                   font.letterSpacing: home.between(-.6, 0); font.family: Theme.font }
             Text { text: desktop.serialTail; color: Theme.dim; anchors.baseline: machine.baseline
+                   opacity: Math.max(0, 1 - home.t / .4)      // gone early on the way out, back late on the way home
                    font.pixelSize: 15; font.weight: Font.DemiBold; font.letterSpacing: .5; font.family: Theme.font }
         }
 
-        // the app under the pointer, named in its group colour with its one line beside, or the hint
-        // while there is none. The last app stays while the band fades, so a leave never flashes empty.
         Item {
             id: band
-            anchors { top: ident.bottom; left: parent.left; right: parent.right; topMargin: home.small ? 24 : 42 }
+            anchors { left: parent.left; right: parent.right }
+            y: ident.restY + big.height + (home.small ? 24 : 42)
             height: 40
-            readonly property bool on: !!Hover.app
-            property var last: null
-            Connections { target: Hover; function onAppChanged() { if (Hover.app) band.last = Hover.app } }
             Text {
                 anchors.centerIn: parent
                 text: "Pick an app to begin"; color: Theme.faint
                 font.pixelSize: home.small ? 16 : 18; font.family: Theme.font
-                opacity: band.on ? 0 : 1
-                Behavior on opacity { NumberAnimation { duration: 180 } }
+                opacity: Math.max(0, 1 - home.t / .5)
             }
-            Row {
-                anchors.centerIn: parent
-                spacing: 14
-                opacity: band.on ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 180 } }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: band.last ? band.last.label : ""
-                    color: Theme.tint(Theme.categoryRgb[band.last ? band.last.category : ""] || Theme.categoryRgb.system, 1)
-                    font.pixelSize: home.small ? 20 : 22; font.weight: Font.Bold; font.letterSpacing: -.2; font.family: Theme.font
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: band.last && band.last.description ? band.last.description : ""
-                    color: Theme.dim
-                    font.pixelSize: home.small ? 17 : 19; font.family: Theme.font
-                }
-            }
+        }
+
+        Preview {
+            id: stage
+            anchors { top: parent.top; topMargin: 8; horizontalCenter: parent.horizontalCenter }
+            width: Math.min(860, win.width - 80)
+            small: home.small
+            // as large as the room above the grid allows
+            screenHeight: home.small ? 108 : Math.max(150, Math.min(225, gridBox.y + grid.y - y - 20))
+            app: home.last
+            live: home.hovering
+            t: home.t
+            grow: home.grow
         }
 
         // the category grid, centred in the free space under the band
         Item {
+            id: gridBox
             anchors { top: band.bottom; left: parent.left; right: parent.right; bottom: parent.bottom
                       topMargin: 10; bottomMargin: 16; leftMargin: 40; rightMargin: 40 }
             Grid {
+                id: grid
                 anchors.centerIn: parent
                 columns: win.width <= 700 ? 1 : win.width <= 1040 ? 2 : 3
                 columnSpacing: win.width <= 1040 ? 60 : 70

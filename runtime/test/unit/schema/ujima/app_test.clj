@@ -27,6 +27,15 @@
   (is (= ["invalid dispatch value"] (errors nil)) "not even a map"))
 
 
+(deftest previews-are-up-to-three-picture-names
+  (let [app {:kind :exec :label "Sky" :exec ["stellarium"]}]
+    (is (m/validate app/spec (assoc app :previews ["night.png" "planet.jpg"])))
+    (is (= {:previews [["must be a .png or .jpg file name in the app dir"]]}
+           (errors (assoc app :previews ["../night.png"]))))
+    (is (= {:previews ["should have at most 3 elements"]}
+           (errors (assoc app :previews ["1.png" "2.png" "3.png" "4.png"]))))))
+
+
 (deftest maps-are-closed
   (is (= {:label ["missing required key"] :lable ["disallowed key"]} (errors {:kind :exec :lable "typo" :exec ["x"]}))
       "a typo is an error, not a silently ignored key")

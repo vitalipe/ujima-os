@@ -104,5 +104,6 @@
 
       "GET  /app/catalog"  (fn [_] {:status 200 :body {:apps (app/catalog-listing)}})
 
-      "GET  /assets/app-icon/*"   (fn [{[id]   :path-params}] (files/icon-file id))
-      "GET  /assets/wall.png"     (fn [_] (files/wall static-root "wall.png"))})})
+      "GET  /assets/app-icon/*"      (fn [{[id]   :path-params}] (files/icon-file id))
+      "GET  /assets/app-preview/*/*" (fn [{[id n] :path-params}] (files/preview-file id n))
+      "GET  /assets/wall.png"        (fn [_] (files/wall static-root "wall.png"))})})

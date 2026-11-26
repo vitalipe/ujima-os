@@ -43,6 +43,17 @@
         "containment is checked after the path resolves")))
 
 
+(deftest an-app-preview-is-served-by-its-place-in-the-list
+  (let [jpg (str (fs/create-temp-file {:suffix ".jpg"}))]
+    (with-redefs [app/preview-path (fn [id n] (when (= [:scratch 1] [id n]) jpg))]
+      (let [res (GET (tree) "/ujima-desktop/assets/app-preview/scratch/1")]
+        (is (= 200 (:status res)))
+        (is (= "image/jpeg" (get-in res [:headers "content-type"]))))
+      (is (= 404 (:status (GET (tree) "/ujima-desktop/assets/app-preview/scratch/2"))))
+      (is (= 404 (:status (GET (tree) "/ujima-desktop/assets/app-preview/scratch/x")))
+          "a place that is not a number is no picture"))))
+
+
 (deftest the-command-verbs-reach-the-same-effects-api-does
   (let [seen (atom [])]
     (with-redefs [app/run!           (fn [id]  (swap! seen conj [:open id]))
