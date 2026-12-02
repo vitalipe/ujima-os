@@ -51,4 +51,7 @@
     ;; without real USB audio (the rig's rationale lives in the files)
     (files/install! project "dev/audio-rig/snd-aloop.conf" "/etc/modules-load.d/snd-aloop.conf")
     (files/install! project "dev/audio-rig/99-ujima-dev-audio-rig.conf"
-                    "/etc/wireplumber/wireplumber.conf.d/99-ujima-dev-audio-rig.conf")))
+                    "/etc/wireplumber/wireplumber.conf.d/99-ujima-dev-audio-rig.conf")
+
+    ;; the downloaded .debs only; the lists stay, so apt works on a dev box as is
+    ($! apt-get clean)))
