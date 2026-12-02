@@ -8,6 +8,10 @@ version truth; branch names and build labels may disagree.
 
 ## [Unreleased]
 
+### Fixed
+
+- Installing an update reads the pack once, not three times.
+
 ## [0.6.0] - 2026-11-28
 
 Sharing files across the circle: a folder is shared from Files, the folders nearby

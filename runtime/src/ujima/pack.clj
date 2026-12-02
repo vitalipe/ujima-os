@@ -35,10 +35,11 @@
 (defn- unpack-to-partition!
   "Stream MEMBER into the partition, hashing in flight. A mismatch throws AFTER the
    write — nothing is activated yet, and the hash also catches an upstream tar that
-   died mid-stream (dd only sees EOF). Closing dd's stdin is what ends it."
+   died mid-stream or found no such member (dd only sees EOF). Closing dd's stdin is
+   what ends it. `--occurrence=1`: tar stops at the member's end, not the pack's."
   [pack-path member partition-path expected-sha on-bytes]
   (let [digest (java.security.MessageDigest/getInstance "SHA-256")
-        tar    ($ tar --zstd -xOf [pack-path] [member])
+        tar    ($ tar --zstd --occurrence=1 -xOf [pack-path] [member])
         hashed (java.security.DigestInputStream. (:out tar) digest)
         dd     (sudo$ dd {:of partition-path :bs "4M" :conv "fsync"})]
     (with-open [^java.io.OutputStream into-dd (:in dd)]
@@ -93,23 +94,11 @@
     (catch Exception _ nil)))
 
 
-(defn entries [ujima-pack-path]
-  (->> ($? tar --zstd -tf [ujima-pack-path])
-       (:out)
-       (str/split-lines)
-       (into #{})))
-
-
-(defn validate! [ujima-pack-path]
-  (let [mf       (manifest ujima-pack-path)
-        existing (entries ujima-pack-path)]
-
-    (doseq [required [manifest-member "boot.img" "root.img"]]
-      (when-not (contains? existing required)
-        (throw
-          (ex-info "Invalid Ujima pack: missing required path"
-                   {:pack-path ujima-pack-path
-                    :missing required}))))
+(defn validate!
+  "The manifest alone, so it costs the pack's first bytes: listing the members would
+   decompress all of it. The members themselves are proven by their hash, at the write."
+  [ujima-pack-path]
+  (let [mf (manifest ujima-pack-path)]
 
     (when-not mf
       (throw
