@@ -2,15 +2,25 @@
   (:require
     [babashka.fs           :as fs]
     [lib.edn               :as edn]
-    [ujima.linux.disk      :refer [block-device?]]
+    [ujima.linux.disk      :refer [block-device? device->partitions]]
     [lib.shell             :refer [require-root!]]
+    [ujima.linux.sudo      :refer [sudo$!]]
     [ujima.linux.disk.loop :as loopback]
+    [ujima.linux.disk.mount :as mount]
     [ujima.pack            :as pack]))
+
+
+(defn- trim!
+  "Discard the free blocks — a deleted file's bytes stay in them and would ship in the pack."
+  [dev]
+  (let [[boot root] (device->partitions dev)]
+    (mount/with-mounted-vfat [mnt boot] (sudo$! fstrim [mnt]))
+    (mount/with-mounted-ext4 [mnt root] (sudo$! fstrim [mnt]))))
 
 
 (defn make!
   "Pack an os image into a .pack. `src` is a 2-partition medium — an .img file
-   (loopback-attached) or a block device, detected explicitly."
+   (loopback-attached, trimmed first) or a block device, detected explicitly."
   [{:keys [src out]}]
   (require-root!)
   (cond
@@ -19,6 +29,7 @@
 
     (fs/regular-file? src)
     (loopback/with-loopback-device [dev src]
+      (trim! dev)
       (pack/pack! dev out))
 
     :else
