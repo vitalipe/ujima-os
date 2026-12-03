@@ -89,7 +89,8 @@
 
 
 (defn- old-format?
-  "A bare zstd stream: what v0.6.0 and earlier wrote."
+  "A bare zstd stream: what v0.6.0 and earlier wrote — and how a later part of a split
+   pack starts."
   [path]
   (try
     (with-open [in (io/input-stream (str path))]
@@ -179,7 +180,8 @@
     (when-not mf
       (throw
         (ex-info (if (old-format? ujima-pack-path)
-                   "Invalid Ujima pack: it is in the old format, made by v0.6.0 or earlier"
+                   (str "Invalid Ujima pack: no head — a pack in the old format (v0.6.0 or "
+                        "earlier), or a later part of a split pack")
                    "Invalid Ujima pack: no readable head")
                  {:path ujima-pack-path})))
 
