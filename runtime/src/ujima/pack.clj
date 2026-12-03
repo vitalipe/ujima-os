@@ -5,10 +5,10 @@
             [babashka.fs :as fs]
 
             [lib.io :refer [slurp-edn spit-edn!]]
-            [lib.task.flow :refer [flow <step! <join!]]
+            [lib.task.flow :refer [flow <step! <join! <value-of]]
 
-            [lib.shell              :refer [$ $! result-or-fail!]]
-            [ujima.linux.sudo       :refer [sudo$! with-sudo]]
+            [lib.shell              :refer [$ result-or-fail!]]
+            [ujima.linux.sudo       :refer [sudo$ sudo$! with-sudo]]
             [ujima.linux.disk        :refer [block-device? require-block-device!
                                              device->partitions partition->info]]
             [ujima.linux.disk.mount  :refer [with-mounted-ext4]]))
@@ -410,25 +410,40 @@
 
 
 (defn- unpack-to-partition!
-  "IMAGE out of the pack, decompressed, into the partition, then the partition read back
-   and compared with what went in. dd is done with the partition before a failure is heard
-   of — nothing is activated yet. Run it under `with-sudo` for a real partition."
-  [ujima-pack-path image partition-path on-slice on-read-back]
-  (let [bytes   (get-in (manifest ujima-pack-path) [image :bytes])
-        sink    (feed-sink! ujima-pack-path image
-                            ($ bash -o pipefail -c [write-script] [(str partition-path)])
-                            on-slice)
-        written (sha256-in (slurp (:out sink)))
-        _       (on-read-back)
-        kept    (sha256-in ($! bash -o pipefail -c [read-back-script]
-                               [(str partition-path)] [bytes]))]
-    (when-not (= written kept)
-      (throw
-        (ex-info "The partition does not hold what was written to it — the medium is faulty"
-                 {:image     image
-                  :partition (str partition-path)
-                  :written   written
-                  :read-back kept})))))
+  "Returns a task: IMAGE out of the pack, decompressed, into the partition. Its value is the
+   sha256 of what went in, for `check-partition!`. dd is done with the partition before a
+   failure is heard of — nothing is activated yet."
+  [ujima-pack-path image partition-path]
+  (flow :unpack-to-partition
+    (let [mf (manifest ujima-pack-path)
+          {total :bytes listed :slices} (get mf image)
+          on-slice (fn [done]
+                     (progress! (* 100 (/ done (count listed)))
+                                (str "writing " (name image) " — "
+                                     (gb (min total (* done (:slice-bytes mf))))
+                                     " of " (gb total) " GB")))]
+      (progress! 0 (str "writing " (name image) " — " (gb total) " GB"))
+      (let [sink (feed-sink! ujima-pack-path image
+                             (sudo$ bash -o pipefail -c [write-script] [(str partition-path)])
+                             on-slice)]
+        (sha256-in (slurp (:out sink)))))))
+
+
+(defn- check-partition!
+  "Returns a task: fails unless the first BYTES bytes of the partition, read back, hash to
+   WRITTEN — the value of `unpack-to-partition!`."
+  [image partition-path bytes written]
+  (flow :check-partition
+    (progress! 0 (str "reading " (name image) " back"))
+    (let [kept (sha256-in (sudo$! bash -o pipefail -c [read-back-script]
+                                  [(str partition-path)] [bytes]))]
+      (when-not (= written kept)
+        (throw
+          (ex-info "The partition does not hold what was written to it — the medium is faulty"
+                   {:image     image
+                    :partition (str partition-path)
+                    :written   written
+                    :read-back kept}))))))
 
 
 (defn unpack!
@@ -460,28 +475,17 @@
                            :image-bytes need
                            :partition-bytes have})))))))
 
-     (let [mf (manifest ujima-pack-path)
-           ;; an image's slices -> the first 75 of this step's 0-100; the read-back is the rest
-           pulse (fn [progress! image]
-                   (let [{total :bytes listed :slices} (get mf image)]
-                     (fn [done]
-                       (progress! (* 75 (/ done (count listed)))
-                                  (str "writing " (name image) " — "
-                                       (gb (min total (* done (:slice-bytes mf))))
-                                       " of " (gb total) " GB")))))]
-       (<step! 8 :boot
-         (progress! 0 "writing boot")
-         (with-sudo
-           (unpack-to-partition! ujima-pack-path :boot boot-partition-path
-                                 (pulse progress! :boot)
-                                 #(progress! 75 "reading boot back"))))
+     (let [mf (manifest ujima-pack-path)]
+       (<join! 6  :boot (unpack-to-partition! ujima-pack-path :boot boot-partition-path))
+       (<join! 64 :root (unpack-to-partition! ujima-pack-path :root root-partition-path))
 
-       (<step! 85 :root
-         (progress! 0 (str "writing root — " (gb (get-in mf [:root :bytes])) " GB"))
-         (with-sudo
-           (unpack-to-partition! ujima-pack-path :root root-partition-path
-                                 (pulse progress! :root)
-                                 #(progress! 75 "reading root back"))))
+       ;; read back once both are written: writing root must not have cost boot anything
+       (<join! 65 :boot-check (check-partition! :boot boot-partition-path
+                                                (get-in mf [:boot :bytes])
+                                                (<value-of :boot)))
+       (<join! 85 :root-check (check-partition! :root root-partition-path
+                                                (get-in mf [:root :bytes])
+                                                (<value-of :root)))
 
        (<step! 97 :verify
          (progress! 0 "fsck + grow the root fs")
