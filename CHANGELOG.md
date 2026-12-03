@@ -8,13 +8,19 @@ version truth; branch names and build labels may disagree.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-03
+
+The pack, the file an update is installed from, changes format, and an install now checks
+what it wrote. Machines on 0.6.0 or earlier cannot read the new format.
+
 ### Changed
 
 - The pack format: a head with the manifest, then each image compressed in slices. An install
-  checks a slice against its checksum before writing it. Packs made by 0.6.0 or earlier are
+  checks each slice against its checksum as it writes it. Packs made by 0.6.0 or earlier are
   refused, and those versions refuse the new ones.
 - An install reads each partition back after writing it and fails if it does not hold what was
   written.
+- A pack is about 3 GB, was 4.5 GB: it no longer carries the free blocks of its images.
 
 ### Fixed
 
@@ -446,7 +452,8 @@ read-only root, a babashka settings daemon (ujimad), an i3 + eww + WebKitGTK she
 - **Dev rig** — live `dev push` / `dev script` deploy to a dev Pi, e2e runner,
   screenshot/drive tooling.
 
-[Unreleased]: https://github.com/vitalipe/ujima-os/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/vitalipe/ujima-os/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/vitalipe/ujima-os/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/vitalipe/ujima-os/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/vitalipe/ujima-os/compare/v0.5.0...v0.5.2
 [0.5.0]: https://github.com/vitalipe/ujima-os/compare/v0.4.0...v0.5.0
