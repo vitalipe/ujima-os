@@ -1,6 +1,7 @@
 (ns tools.cmd.pack
   (:require
     [babashka.fs           :as fs]
+    [clojure.string        :as str]
     [lib.cli               :as cli]
     [lib.edn               :as edn]
     [ujima.linux.disk      :refer [block-device? device->partitions]]
@@ -85,11 +86,61 @@
         (println (format "%14d  %s" bytes file))))))
 
 
-(defn print-pack-meta! [{:keys [ujima-pack-path format]}]
+(defn- size [bytes]
+  (if (>= bytes 1e9)
+    (format "%.2f GB" (/ bytes 1e9))
+    (format "%.1f MB" (/ bytes 1e6))))
+
+
+(defn- minute [instant]
+  (try
+    (-> (java.time.Instant/parse instant)
+        (.atZone java.time.ZoneOffset/UTC)
+        (.format (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm 'UTC'")))
+    (catch Exception _ (str instant))))
+
+
+(defn- print-summary!
+  "What a person asks of a pack: which build it is, how big, and whether the file is whole."
+  [path mf]
+  (let [{:keys [version dev platform base built-at]} (:image mf)
+        rows     (mapv (fn [image]
+                         (let [{:keys [bytes slices]} (get mf image)]
+                           [(name image) bytes (reduce + (map :bytes slices)) (count slices)]))
+                       [:boot :root])
+        total    (into ["total"] (apply map + (map rest rows)))
+        row      (fn [[label image packed slices]]
+                   (format "  %-6s %9s    %9s   %6d" label (size image) (size packed) slices))
+        expected (pack/expected-bytes path)
+        actual   (fs/size path)]
+    (println (str "UjimaOS " version " — " (if dev "dev" "release") " build, " platform))
+    (println "  built  " (minute built-at))
+    (println "  packed " (minute (:packed-at mf)))
+    (println "  base   " (last (str/split (str (:url base)) #"/")))
+    (println)
+    (println "             image  in the pack   slices")
+    (run! (comp println row) rows)
+    (println (str (row total) "   of " (size (:slice-bytes mf)) " each"))
+    (println)
+    (println (str "  file    "
+                  (cond
+                    (= actual expected) (format "%,d bytes, complete" actual)
+                    (< actual expected) (format "%,d of %,d bytes — the first part of a split pack, or cut short"
+                                                actual expected)
+                    :longer             (format "%,d bytes, %,d more than its head says"
+                                                actual (- actual expected)))
+                  " — pack format " (:pack-version mf)))))
+
+
+(defn print-pack-meta! [{:keys [ujima-pack-path] fmt :format}]
   (let [meta (pack/manifest ujima-pack-path)]
-    (println (case format 
-               "edn" (pr-str meta)
-               "json" (edn/edn->json meta)))))
+    (case fmt
+      "edn"   (println (pr-str meta))
+      "json"  (println (edn/edn->json meta))
+      "human" (if meta
+                (print-summary! ujima-pack-path meta)
+                ;; no head: check-head! says whether it is an old pack or no pack at all
+                (pack/check-head! ujima-pack-path)))))
 
 
 ;; ── the CLI ─────────────────────────────────────────────────────────────────
@@ -119,10 +170,10 @@
                   :desc "Largest part, in bytes; parts are <pack>.01, <pack>.02 …"}}}
 
     "meta"
-    {:usage "Usage: pack meta <pack> [--format edn|json]"
+    {:usage "Usage: pack meta <pack> [--format human|edn|json]"
      :target print-pack-meta!
      :args [:ujima-pack-path]
      :spec {:ujima-pack-path {:desc "Ujima pack path" :require true}
-            :format {:desc "Output format: edn or json"
-                     :default "edn"
-                     :validate #{"edn" "json"}}}}}})
+            :format {:desc "Output format: human, edn or json"
+                     :default "human"
+                     :validate #{"human" "edn" "json"}}}}}})

@@ -171,6 +171,13 @@
     (catch Exception _ nil)))
 
 
+(defn expected-bytes
+  "The size the head says the whole file has: the head and every slice."
+  [ujima-pack-path]
+  (let [{mf :manifest head :bytes} (read-head ujima-pack-path)]
+    (reduce + head (map :bytes (slices mf)))))
+
+
 (defn check-head!
   "The head and the file's size, so it costs the pack's first bytes. A slice is proven by
    its checksum: by `validate!`, and by the install as it passes."
@@ -219,7 +226,7 @@
                       :image image})))))
 
 
-    (let [expected (reduce + head (map :bytes (slices mf)))
+    (let [expected (expected-bytes ujima-pack-path)
           actual   (fs/size ujima-pack-path)]
       (when-not (= expected actual)
         (throw
