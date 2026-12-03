@@ -46,6 +46,7 @@ bb os chroot <img>                                    interactive root shell ins
 
 bb pack <img|blockdev> <out.pack>                     pack an OS image into a .pack
 bb pack validate <pack>
+bb pack split <pack> [--cap <bytes>]                  cut a pack into <pack>.01, .02 … — `cat` joins them
 bb pack meta <pack> [--format edn|json]
 
 bb disk autoboot empty <img|blockdev> [--wipe]                             write an empty A/B layout
