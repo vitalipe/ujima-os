@@ -21,10 +21,23 @@
 (def install-record-path "ujima/install.edn")
 
 
-;; A pack is a head, then the boot image's slices, then the root image's. A slice is
-;; :slice-bytes of an image as its own zstd frame, so slice N of an image belongs at
-;; N * :slice-bytes of its partition. The head is the manifest inside a zstd SKIPPABLE frame,
-;; so the file is still one zstd stream: `zstd -dc` gives the two images back to back.
+;; The file:
+;;
+;;   head           64 KiB   a zstd SKIPPABLE frame holding the manifest, EDN, space-padded
+;;   boot slice 0   …        one zstd frame: the image's first :slice-bytes
+;;   boot slice 1   …
+;;   root slice 0   …
+;;   root slice …
+;;
+;; The manifest:
+;;
+;;   {:pack-version 2 :packed-at … :image {…} :slice-bytes 268435456
+;;    :boot {:bytes … :slices [{:bytes … :sha256 …} …]}
+;;    :root {:bytes … :slices [{:bytes … :sha256 …} …]}}
+;;
+;; A slice's :bytes and :sha256 are of its compressed frame; its offset is the sum of what
+;; comes before. Slice N of an image belongs at N * :slice-bytes of its partition. zstd
+;; skips the head, so `zstd -dc` on the file gives the two images back to back.
 (def ^:private head-magic [0x50 0x2A 0x4D 0x18])
 (def ^:private zstd-magic [0x28 0xB5 0x2F 0xFD])
 (def ^:private head-bytes (* 64 1024))
@@ -157,9 +170,9 @@
     (catch Exception _ nil)))
 
 
-(defn validate!
+(defn check-head!
   "The head and the file's size, so it costs the pack's first bytes. A slice is proven by
-   its checksum: by `verify!`, and by the install as it passes."
+   its checksum: by `validate!`, and by the install as it passes."
   [ujima-pack-path]
   (let [{mf :manifest head :bytes} (read-head ujima-pack-path)]
 
@@ -215,18 +228,12 @@
     true))
 
 
-(defn valid? [ujima-pack-path]
-  (try
-    (validate! ujima-pack-path)
-    true (catch Throwable _ false)))
-
-
-(defn verify!
+(defn validate!
   "Returns a task: every slice against the head's checksum — one full read, nothing
    decompressed."
   [ujima-pack-path]
-  (flow :verify
-    (validate! ujima-pack-path)
+  (flow :validate
+    (check-head! ujima-pack-path)
     (let [{mf :manifest head :bytes} (read-head ujima-pack-path)
           listed (vec (for [image images
                             [i slice] (map-indexed vector (get-in mf [image :slices]))]
@@ -260,7 +267,7 @@
    of the parts, in order, is the pack again."
   [ujima-pack-path cap]
   (flow :split
-    (validate! ujima-pack-path)
+    (check-head! ujima-pack-path)
     (let [{mf :manifest head :bytes} (read-head ujima-pack-path)
           path  (fs/absolutize ujima-pack-path)
           sizes (parts head (slices mf) cap)
@@ -340,7 +347,7 @@
                                   :root         {:bytes root-bytes :slices root-slices}})]
       (with-open [pack (java.io.RandomAccessFile. (str out) "rw")]
         (.write pack head))
-      (validate! out)
+      (check-head! out)
       {:pack (str out) :slices expected})))
 
 
@@ -457,7 +464,7 @@
    (flow :unpack
      (<step! 3 :check
        (progress! 0 "validating the pack against the partitions")
-       (validate! ujima-pack-path)
+       (check-head! ujima-pack-path)
        (require-block-device! boot-partition-path)
        (require-block-device! root-partition-path)
 

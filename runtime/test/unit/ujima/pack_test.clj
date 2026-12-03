@@ -73,8 +73,8 @@
         (is (= boot-bytes (get-in mf [:boot :bytes])))
         (is (= root-bytes (get-in mf [:root :bytes])))
         (is (= [1 4] (mapv #(count (get-in mf [% :slices])) [:boot :root])))
-        (is (true? (pack/validate! path)))
-        (is (= {:slices 5} (run!! (pack/verify! path))))
+        (is (true? (pack/check-head! path)))
+        (is (= {:slices 5} (run!! (pack/validate! path))))
 
         (testing "plain zstd reads the two images back to back, past the head"
           (is (= (sh-sha256 "cat \"$0\" \"$1\"" (fs/path dir "boot.img") (fs/path dir "root.img"))
@@ -125,15 +125,15 @@
       (let [short (str (fs/path dir "short.pack"))]
         ($! {:out (fs/file short)} head -c [(- (fs/size path) 1000)] [path])
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not the size its head says"
-                              (pack/validate! short)))))))
+                              (pack/check-head! short)))))))
 
 
 (deftest a-damaged-slice-passes-the-size-check-and-fails-the-full-one
   (with-pack*
     (fn [_ path]
       (flip-byte! path (- (fs/size path) 10))
-      (is (true? (pack/validate! path)))
-      (let [e (try (run!! (pack/verify! path)) nil
+      (is (true? (pack/check-head! path)))
+      (let [e (try (run!! (pack/validate! path)) nil
                    (catch clojure.lang.ExceptionInfo e e))]
         (is (= "Pack slice checksum mismatch" (ex-message e)))
         (is (= {:image :root :slice 3} (select-keys (ex-data e) [:image :slice]))
@@ -147,7 +147,7 @@
       ($! tar --zstd -cf [old] -C [dir] "boot.img")
       (is (nil? (pack/manifest old)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"old format"
-                            (pack/validate! old))))))
+                            (pack/check-head! old))))))
 
 
 (deftest split-parts-join-back-to-the-pack
@@ -163,7 +163,7 @@
 
         ($! sh -c "cat \"$0\".?? > \"$1\"" [path] [back])
         (is (= (sha256 path) (sha256 back)))
-        (is (= {:slices 5} (run!! (pack/verify! back))))
+        (is (= {:slices 5} (run!! (pack/validate! back))))
 
         (testing "a second split does not write over the parts"
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already there"

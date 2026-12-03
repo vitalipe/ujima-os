@@ -176,7 +176,7 @@
   (flow :install
     (<step! 5 :preflight
       (progress! 0 "validating pack")
-      (ujima-pack/validate! pack)
+      (ujima-pack/check-head! pack)
       (when settings
         (require-seed-file! settings)))
 

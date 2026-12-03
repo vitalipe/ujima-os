@@ -275,7 +275,7 @@
   (require-host-cmd! "rsync"   "install it (e.g. apt install rsync)")
 
   ;; host-side and first: we hold the file, so a bad pack costs nothing to find out about
-  (ujima-pack/validate! pack)
+  (ujima-pack/check-head! pack)
 
   (let [transport (ssh-transport opts)
         {:keys [password ssh-opts host]} transport

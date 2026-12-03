@@ -267,7 +267,7 @@
         pack-file    (or pack-file (fixtures/pack! (fs/path tmp "fixture.pack")))]
 
     (require-root!)
-    (pack/validate! pack-file)
+    (pack/check-head! pack-file)
 
     ($! truncate -s "32G" [sut-img-file])
 

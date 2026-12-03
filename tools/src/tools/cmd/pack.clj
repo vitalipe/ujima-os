@@ -42,7 +42,7 @@
 (defn validate-pack!
   "The full check: the head, the size, then every slice against its checksum."
   [{:keys [ujima-pack-path]}]
-  (cli/run-and-display! (pack/verify! ujima-pack-path))
+  (cli/run-and-display! (pack/validate! ujima-pack-path))
   (println "ok"))
 
 
