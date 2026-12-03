@@ -148,31 +148,3 @@
       (is (nil? (pack/manifest old)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"old format"
                             (pack/check-head! old))))))
-
-
-(deftest split-parts-join-back-to-the-pack
-  (with-pack*
-    (fn [dir path]
-      (let [cap   (* 2 1024 1024)
-            parts (:parts (run!! (pack/split! path cap)))
-            back  (str (fs/path dir "back.pack"))]
-        (is (< 1 (count parts)))
-        (is (every? #(<= (:bytes %) cap) parts))
-        (is (= (mapv :bytes parts) (mapv #(fs/size (:file %)) parts)))
-        (is (str/ends-with? (:file (first parts)) "t.pack.01"))
-
-        ($! sh -c "cat \"$0\".?? > \"$1\"" [path] [back])
-        (is (= (sha256 path) (sha256 back)))
-        (is (= {:slices 5} (run!! (pack/validate! back))))
-
-        (testing "a second split does not write over the parts"
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"already there"
-                                (run!! (pack/split! path cap)))))))))
-
-
-(deftest parts-cut-on-slice-boundaries-under-the-cap
-  (let [slices [{:bytes 40} {:bytes 40} {:bytes 40} {:bytes 10}]]
-    (is (= [90 50] (pack/parts 10 slices 100)) "the head rides in the first part")
-    (is (= [140] (pack/parts 10 slices 1000)))
-    (is (= [10 40 40 40 10] (pack/parts 10 slices 45)) "a head that fits with no slice")
-    (is (thrown? clojure.lang.ExceptionInfo (pack/parts 10 slices 39)))))

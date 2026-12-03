@@ -4,7 +4,7 @@
     [lib.cli               :as cli]
     [lib.edn               :as edn]
     [ujima.linux.disk      :refer [block-device? device->partitions]]
-    [lib.shell             :refer [require-root!]]
+    [lib.shell             :refer [$! require-root!]]
     [ujima.linux.sudo      :refer [sudo$!]]
     [ujima.linux.disk.loop :as loopback]
     [ujima.linux.disk.mount :as mount]
@@ -46,10 +46,43 @@
   (println "ok"))
 
 
-(defn split-pack! [{:keys [ujima-pack-path cap]}]
-  (let [{:keys [parts]} (cli/run-and-display! (pack/split! ujima-pack-path cap))]
-    (doseq [{:keys [file bytes]} parts]
-      (println (format "%14d  %s" bytes file)))))
+(defn- part-sizes
+  "HEAD + SLICES cut on slice boundaries into parts of at most CAP bytes; the head rides in
+   the first part."
+  [head slices cap]
+  (let [sizes (reduce (fn [sizes n]
+                        (if (<= (+ (peek sizes) n) cap)
+                          (conj (pop sizes) (+ (peek sizes) n))
+                          (conj sizes n)))
+                      [head]
+                      (map :bytes slices))]
+    (when (some #(> % cap) sizes)
+      (throw (ex-info "A slice is larger than the cap" {:cap cap :largest (apply max sizes)})))
+    sizes))
+
+
+(defn split-pack!
+  "Cut the pack on slice boundaries into <pack>.01, <pack>.02 … of at most `cap` bytes
+   each. `cat` of the parts, in order, is the pack again."
+  [{:keys [ujima-pack-path cap]}]
+  (pack/check-head! ujima-pack-path)
+  (let [path   (fs/absolutize ujima-pack-path)
+        mf     (pack/manifest path)
+        slices (mapcat #(get-in mf [% :slices]) [:boot :root])
+        ;; check-head! has just held the file's size to the head + its slices
+        head   (- (fs/size path) (reduce + (map :bytes slices)))
+        sizes  (part-sizes head slices cap)
+        stale  (fs/glob (fs/parent path) (str (fs/file-name path) ".[0-9][0-9]"))]
+    (when (> (count sizes) 99)
+      (throw (ex-info "More than 99 parts — raise the cap" {:parts (count sizes)})))
+    (when (seq stale)
+      (throw (ex-info "Parts of this pack are already there — remove them first"
+                      {:parts (mapv str stale)})))
+    (doseq [[i bytes offset] (map vector (range) sizes (reductions + 0 sizes))]
+      (let [file (format "%s.%02d" path (inc i))]
+        ($! dd {:if path :of file :bs "4M" :iflag "skip_bytes,count_bytes"
+                :skip offset :count bytes :status "none"})
+        (println (format "%14d  %s" bytes file))))))
 
 
 (defn print-pack-meta! [{:keys [ujima-pack-path format]}]

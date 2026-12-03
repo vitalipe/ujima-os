@@ -247,47 +247,6 @@
       {:slices (count listed)})))
 
 
-(defn parts
-  "The size of each part when a pack of HEAD bytes + SLICES is cut on slice boundaries into
-   files of at most CAP bytes. The head rides in the first part."
-  [head slices cap]
-  (let [sizes (reduce (fn [sizes n]
-                        (if (<= (+ (peek sizes) n) cap)
-                          (conj (pop sizes) (+ (peek sizes) n))
-                          (conj sizes n)))
-                      [head]
-                      (map :bytes slices))]
-    (when (some #(> % cap) sizes)
-      (throw (ex-info "A slice is larger than the cap" {:cap cap :largest (apply max sizes)})))
-    sizes))
-
-
-(defn split!
-  "Returns a task: the pack cut into <pack>.01, <pack>.02 … of at most CAP bytes each. `cat`
-   of the parts, in order, is the pack again."
-  [ujima-pack-path cap]
-  (flow :split
-    (check-head! ujima-pack-path)
-    (let [{mf :manifest head :bytes} (read-head ujima-pack-path)
-          path  (fs/absolutize ujima-pack-path)
-          sizes (parts head (slices mf) cap)
-          files (vec (map-indexed (fn [i n] {:file (format "%s.%02d" path (inc i)) :bytes n})
-                                  sizes))
-          stale (fs/glob (fs/parent path) (str (fs/file-name path) ".[0-9][0-9]"))]
-      (when (> (count files) 99)
-        (throw (ex-info "More than 99 parts — raise the cap" {:parts (count files)})))
-      (when (seq stale)
-        (throw (ex-info "Parts of this pack are already there — remove them first"
-                        {:parts (mapv str stale)})))
-      (with-open [in (io/input-stream (str path))]
-        (doseq [[i {:keys [file bytes]}] (map-indexed vector files)]
-          (with-open [out (io/output-stream file)]
-            (pump! in out nil bytes))
-          (progress! (* 100 (/ (inc i) (count files)))
-                     (str "part " (inc i) " of " (count files)))))
-      {:parts files})))
-
-
 ;; split runs the filter once per slice, in order, and the echo says a slice has landed
 (def ^:private slice-filter "zstd -q > \"$FILE\" && echo \"$FILE\"")
 
