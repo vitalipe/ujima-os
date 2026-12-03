@@ -56,13 +56,42 @@
 
    `target-progress` is the parent progress value the child should map to when
    it completes successfully. The child may be cold; `task/join!!` starts it
-   when necessary. Returns the child task.
+   when necessary. With `name`, the child — it must be cold — is joined under
+   that name. Returns the child task.
 
    Must be used inside flow or flow!."
-  [target-progress child-expr]
-  `(let [child# ~child-expr]
-     (task/join!! ~'task* child# ~target-progress)
-     child#))
+  ([target-progress child-expr]
+   `(let [child# ~child-expr]
+      (task/join!! ~'task* child# ~target-progress)
+      child#))
+
+  ([target-progress name child-expr]
+   `(<join! ~target-progress (task/named ~child-expr ~name))))
+
+
+(defn value-of
+  "The value of the step `task` finished under `name`: the payload of that direct
+   child's latest `:done` event in its timeline. Throws when no such step has
+   finished."
+  [task name]
+  (let [path [(:name task) name]
+        done (->> (task/task->timeline task)
+                  (filter #(and (= :done (:type %)) (= path (:path %))))
+                  (last))]
+    (when-not done
+      (throw
+        (ex-info (str "No step " name " has finished")
+                 {:type :error/no-step-done
+                  :task (:name task)
+                  :step name})))
+    (:payload done)))
+
+
+(defmacro <value-of
+  "The value of the step the current flow finished under `name` — the name given
+   to `<step!` or `<join!`. Must be used inside flow or flow!."
+  [name]
+  `(value-of ~'task* ~name))
 
 
 (defmacro <step!

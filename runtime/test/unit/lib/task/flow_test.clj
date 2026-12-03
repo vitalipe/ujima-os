@@ -1,7 +1,8 @@
 (ns lib.task.flow-test
   (:require [clojure.test :refer [deftest is]]
             [lib.task :as task]
-            [lib.task.flow :refer [flow flow! <join! <step!]]))
+            [lib.task.timeline :as timeline]
+            [lib.task.flow :refer [flow flow! <join! <step! <value-of]]))
 
 
 (defn task-stub [name code]
@@ -226,3 +227,29 @@
       (is (= [[:join!! 1 2 50]
               [:join!! 2 999 25]]
              @calls*)))))
+
+
+(deftest <join!-with-a-name-joins-the-child-under-it
+  (let [chunk    (fn [] (flow :chunk (progress! 50 "half")))
+        timeline (task/run!! (flow :parent (<join! 60 :here (chunk))))]
+    (is (= :done (timeline/timeline->state timeline)))
+    (is (= #{[:parent] [:parent :here]} (set (map :path timeline))))))
+
+
+(deftest <value-of-is-the-value-of-the-step-finished-under-that-name
+  (let [seen* (atom nil)]
+    (task/run!!
+      (flow :parent
+        (<join! 30 :a (flow :chunk 1))
+        (<step! 60 :b 2)
+        (reset! seen* [(<value-of :a) (<value-of :b)])))
+    (is (= [1 2] @seen*))))
+
+
+(deftest <value-of-throws-for-a-step-that-has-not-finished
+  (let [timeline (task/run!! (flow :parent
+                               (<step! 50 :a 1)
+                               (<value-of :b)))]
+    (is (= :error (timeline/timeline->state timeline)))
+    (is (= "No step :b has finished"
+           (ex-message (:error (:payload (last timeline))))))))

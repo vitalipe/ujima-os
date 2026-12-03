@@ -419,3 +419,13 @@
 
     (is (= [:started :progress :done]
            (event-types (task-events parent))))))
+
+
+(deftest named-renames-a-cold-task-and-refuses-a-started-one
+  (let [task (test-task :install)]
+    (is (= :here (:name (task/named task :here))))
+    (is (= (:id task) (:id (task/named task :here))))
+
+    (start-task! task)
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"has started"
+                          (task/named task :here)))))

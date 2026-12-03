@@ -104,6 +104,19 @@
     (terminal-event?)))
 
 
+(defn named
+  "Returns cold `task` under `name`, so the caller that joins a reusable task says what it
+   is there. Throws when the task has started: its events already carry the old name."
+  [task name]
+  (when-not (= :new (task->state task))
+    (throw
+      (ex-info "Cannot rename a task that has started"
+               {:type :error/task-running
+                :task (:name task)
+                :name name})))
+  (assoc task :name name))
+
+
 (defn event! 
   "Conditionally appends an event and publishes it to the task's channel.
 
