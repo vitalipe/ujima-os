@@ -217,10 +217,11 @@
 
 (defn- same-pack-installed?
   "Whether the target slot already holds exactly this pack — the install record carries the
-   manifest verbatim. This is what makes a re-run cheap after a failed migration."
+   head verbatim. This is what makes a re-run cheap after a failed migration."
   [status pack target]
-  (= (:members (ujima-pack/manifest pack))
-     (get-in status [:disk :slots target :ujima-os :members])))
+  (let [images #(select-keys % [:boot :root])]
+    (= (images (ujima-pack/manifest pack))
+       (images (get-in status [:disk :slots target :ujima-os])))))
 
 
 (defn- target-slot [status]

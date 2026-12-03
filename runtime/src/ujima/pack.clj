@@ -1,89 +1,152 @@
 (ns ujima.pack
   (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [babashka.fs :as fs]
 
             [lib.io :refer [slurp-edn spit-edn!]]
-            [lib.task.flow :refer [flow <step!]]
-            
-            [lib.shell              :refer [$ $! $? result-or-fail!]]
-            [ujima.linux.sudo       :refer [sudo$ sudo$!]]
-            [ujima.linux.disk        :refer [require-block-device! device->partitions
-                                             partition->info]]
+            [lib.task.flow :refer [flow <step! <join!]]
+
+            [lib.shell              :refer [$ $! result-or-fail!]]
+            [ujima.linux.sudo       :refer [sudo$! with-sudo]]
+            [ujima.linux.disk        :refer [block-device? require-block-device!
+                                             device->partitions partition->info]]
             [ujima.linux.disk.mount  :refer [with-mounted-ext4]]))
-
-
-(def ^:private report-every-bytes (* 64 1024 1024))
-
-
-(defn copy-counting!
-  "Pump IN into OUT, telling ON-BYTES the running total every ~64 MB and once at the end —
-   a multi-GB write needs a pulse. Returns the total."
-  [^java.io.InputStream in ^java.io.OutputStream out on-bytes]
-  (let [buf (byte-array (* 4 1024 1024))]
-    (loop [total 0 reported 0]
-      (let [n (.read in buf)]
-        (if (neg? n)
-          (do (on-bytes total) total)
-          (let [total (+ total n)]
-            (.write out buf 0 n)
-            (if (>= (- total reported) report-every-bytes)
-              (do (on-bytes total) (recur total total))
-              (recur total reported))))))))
-
-
-(defn- unpack-to-partition!
-  "Stream MEMBER into the partition, hashing in flight. A mismatch throws AFTER the
-   write — nothing is activated yet, and the hash also catches an upstream tar that
-   died mid-stream or found no such member (dd only sees EOF). Closing dd's stdin is
-   what ends it. `--occurrence=1`: tar stops at the member's end, not the pack's."
-  [pack-path member partition-path expected-sha on-bytes]
-  (let [digest (java.security.MessageDigest/getInstance "SHA-256")
-        tar    ($ tar --zstd --occurrence=1 -xOf [pack-path] [member])
-        hashed (java.security.DigestInputStream. (:out tar) digest)
-        dd     (sudo$ dd {:of partition-path :bs "4M" :conv "fsync"})]
-    (with-open [^java.io.OutputStream into-dd (:in dd)]
-      (copy-counting! hashed into-dd on-bytes))
-    (result-or-fail! dd)
-    (let [actual (format "%064x" (BigInteger. 1 (.digest digest)))]
-      (when-not (= expected-sha actual)
-        (throw
-          (ex-info "Pack member checksum mismatch after write"
-                   {:member    member
-                    :partition (str partition-path)
-                    :expected  expected-sha
-                    :actual    actual}))))))
 
 
 (defn- gb [bytes] (format "%.1f" (/ bytes 1e9)))
 
 
-(def pack-version 1)
-(def manifest-member "manifest.edn")
+(def pack-version 2)
 (def install-record-path "ujima/install.edn")
 
 
+;; A pack is a head, then the boot image's slices, then the root image's. A slice is
+;; :slice-bytes of an image as its own zstd frame, so slice N of an image belongs at
+;; N * :slice-bytes of its partition. The head is the manifest inside a zstd SKIPPABLE frame,
+;; so the file is still one zstd stream: `zstd -dc` gives the two images back to back.
+(def ^:private head-magic [0x50 0x2A 0x4D 0x18])
+(def ^:private zstd-magic [0x28 0xB5 0x2F 0xFD])
+(def ^:private head-bytes (* 64 1024))
+(def ^:private max-head-bytes (* 16 1024 1024))
+
+(def slice-bytes
+  "Image bytes per slice, before compression — the default; a pack's own is in its head."
+  (* 256 1024 1024))
+
+
+(defn- unsigned [bytes] (mapv #(bit-and % 0xff) bytes))
+
+
+(defn- read-head
+  "{:bytes <the head's size in the file> :manifest <its EDN>}, nil when PATH does not
+   start with one."
+  [path]
+  (try
+    (with-open [in (io/input-stream (str path))]
+      (let [pre (.readNBytes in 8)]
+        (when (and (= 8 (count pre))
+                   (= head-magic (unsigned (take 4 pre))))
+          (let [n (-> (java.nio.ByteBuffer/wrap pre 4 4)
+                      (.order java.nio.ByteOrder/LITTLE_ENDIAN)
+                      (.getInt))]
+            (when (< 0 n max-head-bytes)
+              (let [mf (edn/read-string (String. (.readNBytes in n) "UTF-8"))]
+                (when (map? mf)
+                  {:bytes (+ 8 n) :manifest mf})))))))
+    (catch Throwable _ nil)))
+
+
+(defn- head-frame
+  "MANIFEST as the head's bytes: space-padded to a fixed size, so it is written over its
+   own placeholder once the slices are known."
+  [manifest]
+  (let [text (.getBytes (str (pr-str manifest) "\n") "UTF-8")
+        room (- head-bytes 8)
+        buf  (-> (java.nio.ByteBuffer/allocate head-bytes)
+                 (.order java.nio.ByteOrder/LITTLE_ENDIAN))]
+    (when (> (count text) room)
+      (throw (ex-info "Pack head does not fit its frame"
+                      {:bytes (count text) :room room})))
+    (.put buf (byte-array (map unchecked-byte head-magic)))
+    (.putInt buf (int room))
+    (.put buf text)
+    (.put buf (byte-array (- room (count text)) (byte 32)))
+    (.array buf)))
+
+
+(defn- old-format?
+  "A bare zstd stream: what v0.6.0 and earlier wrote."
+  [path]
+  (try
+    (with-open [in (io/input-stream (str path))]
+      (= zstd-magic (unsigned (.readNBytes in 4))))
+    (catch Throwable _ false)))
+
+
 (defn manifest
-  "`--occurrence=1` or tar keeps scanning past the first member and decompresses the whole
-   pack — 50 s on a Pi, per plug."
+  "The pack's head, nil when PATH has none. A plain read of its first bytes."
   [ujima-pack-path]
-  (let [{:keys [ok? out]} ($? tar --zstd --occurrence=1 -xOf [ujima-pack-path] [manifest-member])]
-    (when ok?
-      (try
-        (edn/read-string out)
-        (catch Throwable _ nil)))))
+  (:manifest (read-head ujima-pack-path)))
 
 
-(defn- sha256-of [path]
-  (-> ($! sha256sum [path]) (str/split #"\s+") first))
+(defn- sha256-digest [] (java.security.MessageDigest/getInstance "SHA-256"))
+
+(defn- hex [digest] (format "%064x" (BigInteger. 1 (.digest digest))))
 
 
-(defn member-entry
-  "Manifest entry for a member file on disk."
-  [file path]
-  {:file   file
-   :sha256 (sha256-of path)
-   :bytes  (fs/size path)})
+(defn- pump!
+  "Up to LIMIT bytes (nil = all) of IN into OUT (nil = nowhere), through DIGEST when given.
+   Returns the count."
+  [in out digest limit]
+  (let [buf (byte-array (* 4 1024 1024))]
+    (loop [total 0]
+      (let [want (if limit (min (count buf) (- limit total)) (count buf))
+            n    (if (pos? want) (.read in buf 0 (int want)) -1)]
+        (if (neg? n)
+          total
+          (do
+            (when digest (.update digest buf 0 (int n)))
+            (when out (.write out buf 0 (int n)))
+            (recur (+ total n))))))))
+
+
+(def ^:private images [:boot :root])
+
+
+(defn- slice-count [bytes slice] (quot (+ bytes slice -1) slice))
+
+
+(defn- slices
+  "Every slice, in the file's order."
+  [mf]
+  (mapcat #(get-in mf [% :slices]) images))
+
+
+(defn- image-offset
+  "Where IMAGE's first slice starts in the file."
+  [head mf image]
+  (->> (take-while #(not= image %) images)
+       (mapcat #(get-in mf [% :slices]))
+       (map :bytes)
+       (reduce + head)))
+
+
+(defn- check-slice!
+  "One slice from IN's position, into OUT when given; throw unless it is the one the head
+   lists."
+  [in out path image i {:keys [bytes sha256]}]
+  (let [digest (sha256-digest)]
+    (pump! in out digest bytes)
+    (let [actual (hex digest)]
+      (when-not (= sha256 actual)
+        (throw
+          (ex-info "Pack slice checksum mismatch"
+                   {:path     (str path)
+                    :image    image
+                    :slice    i
+                    :expected sha256
+                    :actual   actual}))))))
 
 
 (defn install-record [root-device]
@@ -95,14 +158,16 @@
 
 
 (defn validate!
-  "The manifest alone, so it costs the pack's first bytes: listing the members would
-   decompress all of it. The members themselves are proven by their hash, at the write."
+  "The head and the file's size, so it costs the pack's first bytes. A slice is proven by
+   its checksum: by `verify!`, and by the install as it passes."
   [ujima-pack-path]
-  (let [mf (manifest ujima-pack-path)]
+  (let [{mf :manifest head :bytes} (read-head ujima-pack-path)]
 
     (when-not mf
       (throw
-        (ex-info "Invalid Ujima pack: unreadable manifest.edn"
+        (ex-info (if (old-format? ujima-pack-path)
+                   "Invalid Ujima pack: it is in the old format, made by v0.6.0 or earlier"
+                   "Invalid Ujima pack: no readable head")
                  {:path ujima-pack-path})))
 
 
@@ -127,14 +192,26 @@
                   :pack mf})))
 
 
-    (doseq [member [:boot :root]]
-      (let [{:keys [sha256 bytes]} (get-in mf [:members member])]
-        (when-not (and (string? sha256) (int? bytes))
+    (doseq [image images]
+      (let [{:keys [bytes] listed :slices} (get mf image)]
+        (when-not (and (pos-int? bytes)
+                       (pos-int? (:slice-bytes mf))
+                       (= (count listed) (slice-count bytes (:slice-bytes mf)))
+                       (every? #(and (pos-int? (:bytes %)) (string? (:sha256 %))) listed))
           (throw
-            (ex-info "Invalid Ujima pack: manifest member without sha256/bytes"
+            (ex-info "Invalid Ujima pack: an image without a valid slice list"
                      {:path ujima-pack-path
-                      :member member
-                      :pack mf})))))
+                      :image image})))))
+
+
+    (let [expected (reduce + head (map :bytes (slices mf)))
+          actual   (fs/size ujima-pack-path)]
+      (when-not (= expected actual)
+        (throw
+          (ex-info "Invalid Ujima pack: not the size its head says — cut short, or a part is missing"
+                   {:path ujima-pack-path
+                    :expected-bytes expected
+                    :actual-bytes actual}))))
     true))
 
 
@@ -142,44 +219,221 @@
   (try
     (validate! ujima-pack-path)
     true (catch Throwable _ false)))
- 
+
+
+(defn verify!
+  "Returns a task: every slice against the head's checksum — one full read, nothing
+   decompressed."
+  [ujima-pack-path]
+  (flow :verify
+    (validate! ujima-pack-path)
+    (let [{mf :manifest head :bytes} (read-head ujima-pack-path)
+          listed (vec (for [image images
+                            [i slice] (map-indexed vector (get-in mf [image :slices]))]
+                        [image i slice]))]
+      (with-open [in (io/input-stream (str ujima-pack-path))]
+        (pump! in nil nil head)
+        (doseq [[n [image i slice]] (map-indexed vector listed)]
+          (check-slice! in nil ujima-pack-path image i slice)
+          (progress! (* 100 (/ (inc n) (count listed)))
+                     (str "slice " (inc n) " of " (count listed)))))
+      {:slices (count listed)})))
+
+
+(defn parts
+  "The size of each part when a pack of HEAD bytes + SLICES is cut on slice boundaries into
+   files of at most CAP bytes. The head rides in the first part."
+  [head slices cap]
+  (let [sizes (reduce (fn [sizes n]
+                        (if (<= (+ (peek sizes) n) cap)
+                          (conj (pop sizes) (+ (peek sizes) n))
+                          (conj sizes n)))
+                      [head]
+                      (map :bytes slices))]
+    (when (some #(> % cap) sizes)
+      (throw (ex-info "A slice is larger than the cap" {:cap cap :largest (apply max sizes)})))
+    sizes))
+
+
+(defn split!
+  "Returns a task: the pack cut into <pack>.01, <pack>.02 … of at most CAP bytes each. `cat`
+   of the parts, in order, is the pack again."
+  [ujima-pack-path cap]
+  (flow :split
+    (validate! ujima-pack-path)
+    (let [{mf :manifest head :bytes} (read-head ujima-pack-path)
+          path  (fs/absolutize ujima-pack-path)
+          sizes (parts head (slices mf) cap)
+          files (vec (map-indexed (fn [i n] {:file (format "%s.%02d" path (inc i)) :bytes n})
+                                  sizes))
+          stale (fs/glob (fs/parent path) (str (fs/file-name path) ".[0-9][0-9]"))]
+      (when (> (count files) 99)
+        (throw (ex-info "More than 99 parts — raise the cap" {:parts (count files)})))
+      (when (seq stale)
+        (throw (ex-info "Parts of this pack are already there — remove them first"
+                        {:parts (mapv str stale)})))
+      (with-open [in (io/input-stream (str path))]
+        (doseq [[i {:keys [file bytes]}] (map-indexed vector files)]
+          (with-open [out (io/output-stream file)]
+            (pump! in out nil bytes))
+          (progress! (* 100 (/ (inc i) (count files)))
+                     (str "part " (inc i) " of " (count files)))))
+      {:parts files})))
+
+
+;; split runs the filter once per slice, in order, and the echo says a slice has landed
+(def ^:private slice-filter "zstd -q > \"$FILE\" && echo \"$FILE\"")
+
+
+(defn- source-bytes [src]
+  (if (block-device? src)
+    (:size-bytes (partition->info src))
+    (fs/size src)))
+
+
+(defn- slice-image!
+  "SRC — an image file or a partition — cut into slices of SLICE bytes, each compressed and
+   appended to PACK. Returns the slices' entries for the head."
+  [src slice pack on-slice]
+  (fs/with-temp-dir [dir {:prefix "ujima-pack-slices-"}]
+    (let [start #($ split -b [slice] -d -a "5" (str "--filter=" slice-filter)
+                    [(str src)] (str (fs/path dir "s.")))
+          split (if (block-device? src) (with-sudo (start)) (start))
+          done  (with-open [landed (io/reader (:out split))]
+                  (reduce
+                    (fn [done file]
+                      (let [digest (sha256-digest)
+                            n      (with-open [in (io/input-stream file)]
+                                     (pump! in pack digest nil))]
+                        (fs/delete file)
+                        (on-slice)
+                        (conj done {:bytes n :sha256 (hex digest)})))
+                    []
+                    (line-seq landed)))]
+      (result-or-fail! split)
+      done)))
+
+
+(defn write!
+  "Returns a task: the BOOT and ROOT images — files or partitions — and the IMAGE facts into
+   a pack at OUT. The head goes in last, over its placeholder: a slice's size is only known
+   once it is compressed."
+  [{:keys [boot root image packed-at] slice :slice-bytes :or {slice slice-bytes}} out]
+  (flow :write
+    (let [boot-bytes (source-bytes boot)
+          root-bytes (source-bytes root)
+          expected   (+ (slice-count boot-bytes slice) (slice-count root-bytes slice))
+          done*      (atom 0)
+          landed!    (fn []
+                       (let [n (swap! done* inc)]
+                         (progress! (* 100 (/ n expected)) (str "slice " n " of " expected))))
+          [boot-slices root-slices]
+          (with-open [pack (io/output-stream (str out))]
+            (.write pack (byte-array head-bytes))
+            (let [boot-slices (slice-image! boot slice pack landed!)]
+              [boot-slices (slice-image! root slice pack landed!)]))
+          head       (head-frame {:pack-version pack-version
+                                  :packed-at    (or packed-at (str (java.time.Instant/now)))
+                                  :image        image
+                                  :slice-bytes  slice
+                                  :boot         {:bytes boot-bytes :slices boot-slices}
+                                  :root         {:bytes root-bytes :slices root-slices}})]
+      (with-open [pack (java.io.RandomAccessFile. (str out) "rw")]
+        (.write pack head))
+      (validate! out)
+      {:pack (str out) :slices expected})))
+
 
 (defn pack!
+  "Returns a task: SRC-DEVICE's boot + root partitions into a pack at OUT."
   [src-device ujima-pack-path]
+  (flow :pack
+    (require-block-device! src-device)
 
-  (require-block-device! src-device)
-  
-  (let [[boot-src root-src] (device->partitions src-device)
-        image-edn (with-mounted-ext4 [mnt root-src]
-                    (slurp-edn (fs/path mnt "ujima/image.edn")))]
+    (let [[boot-src root-src] (device->partitions src-device)
+          image-edn (with-mounted-ext4 [mnt root-src]
+                      (slurp-edn (fs/path mnt "ujima/image.edn")))]
 
-    (when-not image-edn
-      (throw (ex-info "Source has no valid /ujima/image.edn — not a stamped image"
-                      {:device (str src-device)})))
+      (when-not image-edn
+        (throw (ex-info "Source has no valid /ujima/image.edn — not a stamped image"
+                        {:device (str src-device)})))
+
+      (<join! 100 (write! {:boot boot-src :root root-src :image image-edn} ujima-pack-path)))
+
+    {:pack (str ujima-pack-path)}))
 
 
-    (fs/with-temp-dir [work-dir {:prefix "ujima-pack-"}]
+(defn- feed-image!
+  "IMAGE's slices out of the pack into SINK (nil = nowhere), each hashed as it passes: a bad
+   one stops the feed right after it."
+  [ujima-pack-path image sink on-slice]
+  (let [{mf :manifest head :bytes} (read-head ujima-pack-path)]
+    (with-open [pack (java.io.RandomAccessFile. (str ujima-pack-path) "r")]
+      (.seek pack (image-offset head mf image))
+      (doseq [[i slice] (map-indexed vector (get-in mf [image :slices]))]
+        (check-slice! pack sink ujima-pack-path image i slice)
+        (on-slice (inc i))))))
 
-      (sudo$! dd {:if boot-src :of (fs/path work-dir "boot.img") :bs "4M" :conv "fsync"})
-      (sudo$! dd {:if root-src :of (fs/path work-dir "root.img") :bs "4M" :conv "fsync"})
 
-      (spit-edn! (fs/path work-dir manifest-member)
-                 {:pack-version pack-version
-                  :packed-at    (str (java.time.Instant/now))
-                  :image        image-edn
-                  :members      {:boot (member-entry "boot.img" (fs/path work-dir "boot.img"))
-                                 :root (member-entry "root.img" (fs/path work-dir "root.img"))}})
+(defn- feed-sink!
+  "IMAGE out of the pack into the SINK process. Returns, or throws, once SINK has exited."
+  [ujima-pack-path image sink on-slice]
+  (try
+    (with-open [into-sink (:in sink)]
+      (feed-image! ujima-pack-path image into-sink on-slice))
+    (catch java.io.IOException e
+      ;; a broken pipe: the sink died. A bad slice is what kills zstd, so name it if it is one
+      (feed-image! ujima-pack-path image nil (fn [_]))
+      (result-or-fail! sink)
+      (throw e))
+    (finally
+      @sink))
+  (result-or-fail! sink))
 
-      ($! tar --zstd
-              -cf [ujima-pack-path]
-              -C  [work-dir] [manifest-member] "boot.img" "root.img")))
 
-  (validate! ujima-pack-path))
+(def ^:private write-script
+  "stdin -> zstd -> the partition $0; prints the sha256 of what went into it. The fifo is
+   how the hash taps the stream, and `wait` is for the hash."
+  (str "d=$(mktemp -d) && mkfifo \"$d/raw\" || exit 1; "
+       "sha256sum < \"$d/raw\" & "
+       "zstd -dc | tee \"$d/raw\" | dd of=\"$0\" bs=4M conv=fsync status=none; rc=$?; "
+       "wait; rm -rf \"$d\"; exit $rc"))
+
+
+(def ^:private read-back-script
+  "Prints the sha256 of the partition $0's first $1 bytes. direct: from the medium, not from
+   the page cache the write has just filled."
+  "dd if=\"$0\" bs=4M count=\"$1\" iflag=direct,count_bytes status=none | sha256sum")
+
+
+(defn- sha256-in [sha256sum-out] (first (str/split (str/trim sha256sum-out) #"\s+")))
+
+
+(defn- unpack-to-partition!
+  "IMAGE out of the pack, decompressed, into the partition, then the partition read back
+   and compared with what went in. dd is done with the partition before a failure is heard
+   of — nothing is activated yet. Run it under `with-sudo` for a real partition."
+  [ujima-pack-path image partition-path on-slice on-read-back]
+  (let [bytes   (get-in (manifest ujima-pack-path) [image :bytes])
+        sink    (feed-sink! ujima-pack-path image
+                            ($ bash -o pipefail -c [write-script] [(str partition-path)])
+                            on-slice)
+        written (sha256-in (slurp (:out sink)))
+        _       (on-read-back)
+        kept    (sha256-in ($! bash -o pipefail -c [read-back-script]
+                               [(str partition-path)] [bytes]))]
+    (when-not (= written kept)
+      (throw
+        (ex-info "The partition does not hold what was written to it — the medium is faulty"
+                 {:image     image
+                  :partition (str partition-path)
+                  :written   written
+                  :read-back kept})))))
 
 
 (defn unpack!
-  "COLD flow — the caller runs or joins it: write the pack's members into the two
-   partitions and stamp /ujima/install.edn — the manifest + :installed-at + whatever the
+  "Returns a task — the caller runs or joins it: write the pack's images into the two
+   partitions and stamp /ujima/install.edn — the head + :installed-at + whatever the
    harness passes as `record-extra` (e.g. {:slot :a} — pack itself has no slot vocabulary)."
   ([ujima-pack-path boot-partition-path root-partition-path]
    (unpack! ujima-pack-path boot-partition-path root-partition-path {}))
@@ -192,39 +446,42 @@
        (require-block-device! boot-partition-path)
        (require-block-device! root-partition-path)
 
-       ;; fit-check the manifest's byte sizes against the real partitions — an
-       ;; oversized member fails HERE, not as a broken pipe mid-dd
+       ;; fit-check the head's byte sizes against the real partitions — an
+       ;; oversized image fails HERE, not as a broken pipe mid-dd
        (let [mf (manifest ujima-pack-path)]
-         (doseq [[member partition] [[:boot boot-partition-path] [:root root-partition-path]]]
-           (let [need (get-in mf [:members member :bytes])
+         (doseq [[image partition] [[:boot boot-partition-path] [:root root-partition-path]]]
+           (let [need (get-in mf [image :bytes])
                  have (:size-bytes (partition->info partition))]
              (when (> need have)
                (throw
-                 (ex-info "Pack member does not fit the target partition"
-                          {:member member
+                 (ex-info "Pack image does not fit the target partition"
+                          {:image image
                            :partition (str partition)
-                           :member-bytes need
+                           :image-bytes need
                            :partition-bytes have})))))))
 
      (let [mf (manifest ujima-pack-path)
-           ;; a member's bytes -> this step's 0-100
-           pulse (fn [progress! member]
-                   (let [total (get-in mf [:members member :bytes])]
-                     (fn [written]
-                       (progress! (* 100 (/ written (max total 1)))
-                                  (str "writing " (get-in mf [:members member :file]) " — "
-                                       (gb written) " of " (gb total) " GB")))))]
+           ;; an image's slices -> the first 75 of this step's 0-100; the read-back is the rest
+           pulse (fn [progress! image]
+                   (let [{total :bytes listed :slices} (get mf image)]
+                     (fn [done]
+                       (progress! (* 75 (/ done (count listed)))
+                                  (str "writing " (name image) " — "
+                                       (gb (min total (* done (:slice-bytes mf))))
+                                       " of " (gb total) " GB")))))]
        (<step! 8 :boot
-         (progress! 0 "writing boot.img")
-         (unpack-to-partition! ujima-pack-path "boot.img" boot-partition-path
-                               (get-in mf [:members :boot :sha256])
-                               (pulse progress! :boot)))
+         (progress! 0 "writing boot")
+         (with-sudo
+           (unpack-to-partition! ujima-pack-path :boot boot-partition-path
+                                 (pulse progress! :boot)
+                                 #(progress! 75 "reading boot back"))))
 
        (<step! 85 :root
-         (progress! 0 (str "writing root.img — " (gb (get-in mf [:members :root :bytes])) " GB"))
-         (unpack-to-partition! ujima-pack-path "root.img" root-partition-path
-                               (get-in mf [:members :root :sha256])
-                               (pulse progress! :root)))
+         (progress! 0 (str "writing root — " (gb (get-in mf [:root :bytes])) " GB"))
+         (with-sudo
+           (unpack-to-partition! ujima-pack-path :root root-partition-path
+                                 (pulse progress! :root)
+                                 #(progress! 75 "reading root back"))))
 
        (<step! 97 :verify
          (progress! 0 "fsck + grow the root fs")

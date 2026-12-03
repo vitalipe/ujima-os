@@ -100,7 +100,7 @@
 ;; is not a known subcommand dispatches to the noun's make-verb. Subcommand sets are
 ;; explicit; anything else is treated as the default verb's first positional.
 (def ^:private default-verbs
-  {"pack"  {:verb "make" :subs #{"make" "validate" "meta"}}
+  {"pack"  {:verb "make" :subs #{"make" "validate" "split" "meta"}}
    "stage" {:verb "run"  :subs #{"run"}}
 })
 

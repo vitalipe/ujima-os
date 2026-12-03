@@ -8,6 +8,14 @@ version truth; branch names and build labels may disagree.
 
 ## [Unreleased]
 
+### Changed
+
+- The pack format: a head with the manifest, then each image compressed in slices. An install
+  checks a slice against its checksum before writing it. Packs made by 0.6.0 or earlier are
+  refused, and those versions refuse the new ones.
+- An install reads each partition back after writing it and fails if it does not hold what was
+  written.
+
 ### Fixed
 
 - Installing an update reads the pack once, not three times.

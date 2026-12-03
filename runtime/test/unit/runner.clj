@@ -53,6 +53,7 @@
             [ujima.desktop.guard-test]
             [ujima.desktop.app-test]
             [ujima.storage-test]
+            [ujima.pack-test]
             [ujima.events.audio-test]
             [ujima.events.token-test]))
 
@@ -111,6 +112,7 @@
     ujima.desktop.guard-test
     ujima.desktop.app-test
     ujima.storage-test
+    ujima.pack-test
     ujima.events.audio-test
     ujima.events.token-test])
 

@@ -23,7 +23,7 @@
    :task (apply cli/-main "os" *command-line-args*)}
 
   pack
-  {:doc "The .pack artifact: <src> <out> | validate | meta"
+  {:doc "The .pack artifact: <src> <out> | validate | split | meta"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "pack" *command-line-args*)}
 

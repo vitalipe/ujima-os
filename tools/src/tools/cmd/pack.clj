@@ -1,6 +1,7 @@
 (ns tools.cmd.pack
   (:require
     [babashka.fs           :as fs]
+    [lib.cli               :as cli]
     [lib.edn               :as edn]
     [ujima.linux.disk      :refer [block-device? device->partitions]]
     [lib.shell             :refer [require-root!]]
@@ -25,21 +26,30 @@
   (require-root!)
   (cond
     (block-device? src)
-    (pack/pack! src out)
+    (cli/run-and-display! (pack/pack! src out))
 
+    ;; run in here: pack! only returns a task, and the loop device is gone once this form returns
     (fs/regular-file? src)
     (loopback/with-loopback-device [dev src]
       (trim! dev)
-      (pack/pack! dev out))
+      (cli/run-and-display! (pack/pack! dev out)))
 
     :else
     (throw (ex-info "pack source must be an .img file or a block device"
                     {:src src}))))
 
 
-(defn validate-pack! [{:keys [ujima-pack-path]}]
-  (pack/validate! ujima-pack-path)
+(defn validate-pack!
+  "The full check: the head, the size, then every slice against its checksum."
+  [{:keys [ujima-pack-path]}]
+  (cli/run-and-display! (pack/verify! ujima-pack-path))
   (println "ok"))
+
+
+(defn split-pack! [{:keys [ujima-pack-path cap]}]
+  (let [{:keys [parts]} (cli/run-and-display! (pack/split! ujima-pack-path cap))]
+    (doseq [{:keys [file bytes]} parts]
+      (println (format "%14d  %s" bytes file)))))
 
 
 (defn print-pack-meta! [{:keys [ujima-pack-path format]}]
@@ -65,6 +75,15 @@
      :target validate-pack!
      :args [:ujima-pack-path]
      :spec {:ujima-pack-path {:desc "Ujima pack path" :require true}}}
+
+    "split"
+    {:usage "Usage: pack split <pack> [--cap <bytes>]"
+     :target split-pack!
+     :args [:ujima-pack-path]
+     :spec {:ujima-pack-path {:desc "Ujima pack path" :require true}
+            :cap {:coerce :long
+                  :default 2000000000
+                  :desc "Largest part, in bytes; parts are <pack>.01, <pack>.02 …"}}}
 
     "meta"
     {:usage "Usage: pack meta <pack> [--format edn|json]"
