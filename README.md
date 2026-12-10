@@ -70,6 +70,7 @@ bb screen type <ip> <text>
 bb screen key <ip> <chord>
 bb screen record <ip> [--out <dir>] <command>...      record the display while timed inputs play: a video and a report
 bb screen compare <dir> <dir> <x,y,w,h>               two recordings of the same commands, input by input, inside one box
+bb screen frames <dir> [<dir>] <from>-<to> <x,y,w,h>  consecutive frames of a recording as one picture; two recordings side by side
 
 bb circle sim up --range <a.b.c.x-y>                  fake a circle of machines on real LAN addresses (needs root)
 bb circle sim down                                    stop the sim and release its addresses
@@ -252,6 +253,7 @@ bb screen shot <ip>                           # one frame -> tmp/screen/ujima-sc
 bb screen click <ip> 640 400                  # synthetic input on :0
 bb screen record <ip> wait 0.3  mouse-move 731,463 0.2  wait 1    # glide onto a tile, recorded -> tmp/screen/recording/
 bb screen compare tmp/before tmp/after 261,175,583,322   # what the same inputs did differently there; exits 1 if anything
+bb screen frames tmp/before tmp/after 0.8-1.1 660,709,364,50   # those 0.3 s frame by frame, both recordings -> tmp/screen/frames.png
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
 bb dev reboot <ip>                            # reboot, back when a NEW boot answers
 bb dev state <ip>                             # what the device says about itself (HTTP, no ssh)

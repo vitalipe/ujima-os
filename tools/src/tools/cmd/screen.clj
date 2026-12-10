@@ -10,7 +10,10 @@
      record <ip> <command>...
                          record :0 while a list of timed inputs plays: a video and a report of
                          what changed and when (tools.screen.record).
-     compare <dir> <dir> two recordings of the same commands, input by input (tools.screen.compare).
+     compare <dir> <dir> <box>
+                         two recordings of the same commands, input by input (tools.screen.compare).
+     frames <dir> [<dir>] <from>-<to> <box>
+                         consecutive frames of a recording as one picture (tools.screen.frames).
 
    Screenshot pixels map 1:1 to xdotool coords. The device tools (maim, xdotool, ffmpeg) are baked
    DEV-ONLY by the dev stage. `bb dev vnc` is the interactive mirror, for a person."
@@ -19,7 +22,8 @@
             [babashka.process :as p]
             [tools.cmd.dev :as dev]
             [tools.screen.record :as record]
-            [tools.screen.compare :as compare]))
+            [tools.screen.compare :as compare]
+            [tools.screen.frames :as frames]))
 
 
 ;; frames this far apart, and this many in a row unchanged, make a screen still
@@ -232,4 +236,15 @@
      :args [:a :b :box]
      :spec {:a   {:desc "A recording's folder, the one to compare against" :require true :coerce :string}
             :b   {:desc "Another recording of the same commands" :require true :coerce :string}
-            :box {:desc "The part of the screen to compare, as x,y,w,h" :require true :coerce :string}}}}})
+            :box {:desc "The part of the screen to compare, as x,y,w,h" :require true :coerce :string}}}
+
+    "frames"
+    {:usage frames/usage
+     :target frames/frames!
+     ;; one recording: dir, range, box; two: dir, dir, range, box
+     :args [:a :b :c :d]
+     :spec {:a   {:desc "A recording's folder" :coerce :string}
+            :b   {:desc "A second recording's folder, or the time range as <from>-<to>" :coerce :string}
+            :c   {:desc "The time range, or the box as x,y,w,h" :coerce :string}
+            :d   {:desc "The box, when two recordings are given" :coerce :string}
+            :out {:desc "Host PNG output path" :default "tmp/screen/frames.png"}}}}})

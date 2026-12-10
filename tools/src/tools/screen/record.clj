@@ -5,7 +5,8 @@
 
    The host does the thinking: it turns the list into timed xdotool lines and reads the
    result. The device half is record.sh, piped over ssh on every call."
-  (:require [clojure.string :as str]
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.java.io :as io]
             [babashka.fs :as fs]
             [babashka.process :as p]))
@@ -228,6 +229,28 @@
                        (into {}))})
       (finally
         (fs/delete-tree dir)))))
+
+
+(defn load-report
+  "A saved recording: its report.edn with the :dir and the :video path."
+  [dir]
+  (let [file  (fs/path dir "report.edn")
+        video (fs/path dir "recording.mkv")]
+    (when-not (and (fs/exists? file) (fs/exists? video))
+      (fail! (str dir " is not a recording: it needs report.edn and recording.mkv")))
+    (assoc (edn/read-string (slurp (str file)))
+           :dir   (str dir)
+           :video (str (fs/absolutize video)))))
+
+(defn part
+  "`x,y,w,h` -> [x y w h], which must fit a screen of SIZE."
+  [s [sw sh]]
+  (let [[x y w h :as box] (some->> (re-matches #"(\d+),(\d+),(\d+),(\d+)" (str s)) rest (mapv parse-long))]
+    (when-not box
+      (fail! (str "the box is x,y,w,h, got " s)))
+    (when-not (and (pos? w) (pos? h) (<= (+ x w) sw) (<= (+ y h) sh))
+      (fail! (str "the box " s " does not fit the " sw "x" sh " screen")))
+    box))
 
 
 ;; ---------------------------------------------------------------------------

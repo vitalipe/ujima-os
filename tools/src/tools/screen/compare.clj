@@ -3,8 +3,7 @@
    of the screen. For each input it sets the two side by side: when the box first reacted,
    when it came to rest, how many frames changed and by how much, and whether the picture
    it came to rest on is the same in both."
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [babashka.fs :as fs]
             [babashka.process :as p]
             [tools.screen.record :as record]))
@@ -27,25 +26,6 @@
 ;; repeated runs: amounts within 12%, frame counts within 3, times within 50 ms.
 (def ^:private amount-tolerance 0.15)
 (def ^:private frames-tolerance 4)
-
-(defn- part
-  "`x,y,w,h` -> [x y w h], which must fit a screen of SIZE."
-  [s [sw sh]]
-  (let [[x y w h :as box] (some->> (re-matches #"(\d+),(\d+),(\d+),(\d+)" (str s)) rest (mapv parse-long))]
-    (when-not box
-      (fail! (str "the box is x,y,w,h, got " s)))
-    (when-not (and (pos? w) (pos? h) (<= (+ x w) sw) (<= (+ y h) sh))
-      (fail! (str "the box " s " does not fit the " sw "x" sh " screen")))
-    box))
-
-(defn- load-report [dir]
-  (let [file  (fs/path dir "report.edn")
-        video (fs/path dir "recording.mkv")]
-    (when-not (and (fs/exists? file) (fs/exists? video))
-      (fail! (str dir " is not a recording: it needs report.edn and recording.mkv")))
-    (assoc (edn/read-string (slurp (str file)))
-           :dir   (str dir)
-           :video (str (fs/absolutize video)))))
 
 (defn- inputs
   "Each input of a recording with what the box did until the next one: :first and :last
@@ -148,15 +128,15 @@
   [{:keys [a b box]}]
   (when-not (fs/which "ffmpeg")
     (fail! "ffmpeg not found on the host"))
-  (let [ra (load-report a)
-        rb (load-report b)]
+  (let [ra (record/load-report a)
+        rb (record/load-report b)]
     (when (not= (map :text (:steps ra)) (map :text (:steps rb)))
       (fail! (str "these recordings played different commands:\n  "
                   (str/join " " (map :text (:steps ra))) "\n  "
                   (str/join " " (map :text (:steps rb))))))
     (when (not= (:size ra) (:size rb))
       (fail! (str "these recordings are of different screens: " (:size ra) " and " (:size rb))))
-    (let [[bx by bw bh :as box] (part box (:size ra))
+    (let [[bx by bw bh :as box] (record/part box (:size ra))
           reading (future (inputs ra box))
           ys      (inputs rb box)
           xs      @reading
