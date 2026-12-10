@@ -28,7 +28,7 @@
    :task (apply cli/-main "pack" *command-line-args*)}
 
   disk
-  {:doc "The A/B disk: autoboot empty|from-pack | autoboot slot A|B from-pack/from-image/activate | info"
+  {:doc "The A/B disk: autoboot empty|from-pack | autoboot slot A|B from-pack/from-image/activate/settings | info"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "disk" *command-line-args*)}
 

@@ -54,6 +54,7 @@ bb disk autoboot from-pack <pack> <img|blockdev> [settings.edn] [--wipe]   the i
 bb disk autoboot slot <A|B> from-pack <pack> <img|blockdev> [settings.edn] install a pack into a slot
 bb disk autoboot slot <A|B> from-image <img> <img|blockdev> [settings.edn] install an OS image into a slot (packs to a temp file)
 bb disk autoboot slot <A|B> activate <img|blockdev>                        set the boot slot
+bb disk autoboot slot <A|B> settings <img|blockdev> [<name> [<value>]]     a slot's settings: all | get | set (--scope circle|device)
 bb disk info <img|blockdev>                                                slots, install metadata, boot selection
 
 bb dev push <ip> runtime                               deploy the daemon + restart the session
@@ -152,6 +153,21 @@ sudo bb disk autoboot slot A from-pack out/u.pack out/u-disk.img
 sudo bb disk autoboot slot A activate out/u-disk.img
 sudo bb disk info out/u-disk.img                           # what's in each slot
 ```
+
+### Read and set a slot's settings
+
+```
+sudo bb disk autoboot slot A settings /dev/mmcblk0                                           # everything somebody set
+sudo bb disk autoboot slot A settings /dev/mmcblk0 network/wifi/essid                        # one setting
+sudo bb disk autoboot slot A settings /dev/mmcblk0 network/wifi/psk '"12345678"' --scope device
+sudo bb disk autoboot slot A settings /dev/mmcblk0 network/wifi/essid "My Wifi" --scope device
+```
+
+The slot's own runtime reads and validates, so this works on any slot from v0.5.0 on; the host
+needs `qemu-user-static`. A read shows each setting's value, the scope it comes from and what
+each scope holds; a setting nobody set has no value to show, only "the default applies".
+Secrets print in clear. A value is text unless all of it reads as EDN (`:off`, `true`, `42`),
+so quote text made of digits.
 
 Install re-points only `root=` in the pack's cmdline; everything else on that line
 is the image's. `bb disk slot A from-image <img> <disk>` skips the pack — **dev
