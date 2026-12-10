@@ -6,7 +6,7 @@
             [lib.hmac               :as hmac]
             [lib.io                 :as io]
             [ujima.linux.disk.mount :as mount]
-            [ujima.linux.sudo       :refer [sudo! sudo$!]]))
+            [ujima.linux.sudo       :refer [sudo!]]))
 
 
 (def ^:private account "ujima")

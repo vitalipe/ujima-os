@@ -12,7 +12,6 @@
             [org.httpkit.server :as http]
             [lib.edn            :refer [edn->json json->edn]]
             [console.jobs          :as jobs]
-            [console.circle        :as circle]
             [console.panel.circle  :as circle-panel]
             [console.panel.setup   :as setup-panel]
             [console.panel.update  :as update-panel]

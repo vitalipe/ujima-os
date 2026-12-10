@@ -7,7 +7,6 @@
    ships only after the vendor cache is rebuilt (rm out/cache/<name>.img),
    same as packages."
   (:require [clojure.string  :as str]
-            [clojure.java.io :as io]
             [clojure.edn     :as edn]
             [babashka.fs      :as fs]
             [babashka.process :as p]))
