@@ -2,7 +2,8 @@
   "User-intent write verbs: map screen-facing intent onto concrete settings. The caller names
    the scope; which scopes a surface offers is that surface's policy. Verbs return a narrow ack
    and throw ex-info {:error kw} — projections live in ujima.control.queries."
-  (:require [malli.core      :as m]
+  (:require [clojure.string  :as str]
+            [malli.core      :as m]
             [malli.error     :as me]
             [schema.ujima.settings :as defs]
             [ujima.control   :as control]))
@@ -72,7 +73,7 @@
     (when-not shape
       (throw (ex-info "not a setting" {:error :settings/unknown :setting setting})))
     (when-not (contains? scopes scope)
-      (throw (ex-info (str "this setting takes " (clojure.string/join " or " (map name (sort scopes))))
+      (throw (ex-info (str "this setting takes " (str/join " or " (map name (sort scopes))))
                       {:error :request/malformed :setting setting :scope scope})))
     (valid! setting value)
     (control/settings! scope setting value)
@@ -86,7 +87,7 @@
     (when-not shape
       (throw (ex-info "not a setting" {:error :settings/unknown :setting setting})))
     (when-not (contains? scopes scope)
-      (throw (ex-info (str "this setting takes " (clojure.string/join " or " (map name (sort scopes))))
+      (throw (ex-info (str "this setting takes " (str/join " or " (map name (sort scopes))))
                       {:error :request/malformed :setting setting :scope scope})))
     (control/update-settings! scope #(dissoc % setting))
     {:cleared true}))
@@ -97,7 +98,7 @@
    scope — narrowing clears to runtime scopes is the wire's policy, not this."
   [scope]
   (when-not (contains? (into #{} (map :key defs/scopes)) scope)
-    (throw (ex-info (str "scope must be " (clojure.string/join " or " (map (comp name :key) defs/scopes)))
+    (throw (ex-info (str "scope must be " (str/join " or " (map (comp name :key) defs/scopes)))
                     {:error :request/malformed :scope scope})))
   (control/update-settings! scope (constantly {}))
   {:cleared true})

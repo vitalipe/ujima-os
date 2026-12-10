@@ -1,5 +1,6 @@
 (ns tools.cmd.loopback
   (:require
+    [clojure.string        :as str]
     [ujima.linux.disk      :refer [block-device?]]
     [lib.shell             :refer [require-root!]]
     [ujima.linux.disk.loop :as loopback]))
@@ -22,14 +23,14 @@
     (doseq [device devices]
       (loopback/detach-loopback-device! device)) 
     
-    (println (clojure.string/join "\n" devices))))
+    (println (str/join "\n" devices))))
 
 
 (defn list-loopbacks! [_]
   (println
     (->> (loopback/loopback-devices)
       (map #(str (:name %) " -> " (:back-file %)))
-      (clojure.string/join "\n"))))
+      (str/join "\n"))))
 
 
 ;; ── the CLI ─────────────────────────────────────────────────────────────────
