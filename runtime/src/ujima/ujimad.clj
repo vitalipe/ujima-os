@@ -24,7 +24,7 @@
 
 
 
-(defn -main [& args]
+(defn -main [& _]
 
   (let [env         (io/slurp-config "config" "ujimad")
         deploy      (io/slurp-config "config" "env")     ; image facts; hosts see env.dev.edn

@@ -107,7 +107,7 @@
 ;; ── the run ─────────────────────────────────────────────────────────────────
 
 (defn check!
-  [{:keys [ip out clicks-only] :or {out "out/shell-check/run"} :as opts}]
+  [{:keys [out clicks-only] :or {out "out/shell-check/run"} :as opts}]
   (let [{:keys [stop]} (sim/start! opts)
         {:keys [states checks]} (sim/matrix)
         done    (atom false)
@@ -217,7 +217,7 @@
   "CYCLES state changes through the whole matrix — the tray swept by the pointer every 10 (the
    reveals and the tooltip), the tier bounced every 200 (every stream dropped and reconnected) —
    the shell's memory and X resources sampled every 100. A leak is a slope after the warm-up."
-  [{:keys [ip cycles] :or {cycles 1000} :as opts}]
+  [{:keys [cycles] :or {cycles 1000} :as opts}]
   (let [{:keys [stop]} (sim/start! opts)
         names (mapv :name (:states (sim/matrix)))
         done  (atom false)

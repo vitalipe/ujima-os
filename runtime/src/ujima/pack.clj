@@ -182,7 +182,7 @@
   "The head and the file's size, so it costs the pack's first bytes. A slice is proven by
    its checksum: by `validate!`, and by the install as it passes."
   [ujima-pack-path]
-  (let [{mf :manifest head :bytes} (read-head ujima-pack-path)]
+  (let [{mf :manifest} (read-head ujima-pack-path)]
 
     (when-not mf
       (throw
