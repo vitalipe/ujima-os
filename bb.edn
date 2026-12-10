@@ -38,7 +38,7 @@
    :task (apply cli/-main "dev" *command-line-args*)}
 
   screen
-  {:doc "A running device's screen: shot | click | type | key | record"
+  {:doc "A running device's screen: shot | click | type | key | record | compare"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "screen" *command-line-args*)}
 

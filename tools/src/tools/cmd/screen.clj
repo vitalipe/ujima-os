@@ -10,6 +10,7 @@
      record <ip> <command>...
                          record :0 while a list of timed inputs plays: a video and a report of
                          what changed and when (tools.screen.record).
+     compare <dir> <dir> two recordings of the same commands, input by input (tools.screen.compare).
 
    Screenshot pixels map 1:1 to xdotool coords. The device tools (maim, xdotool, ffmpeg) are baked
    DEV-ONLY by the dev stage. `bb dev vnc` is the interactive mirror, for a person."
@@ -17,7 +18,8 @@
             [babashka.fs :as fs]
             [babashka.process :as p]
             [tools.cmd.dev :as dev]
-            [tools.screen.record :as record]))
+            [tools.screen.record :as record]
+            [tools.screen.compare :as compare]))
 
 
 ;; frames this far apart, and this many in a row unchanged, make a screen still
@@ -214,7 +216,7 @@
      :args [:ip]
      :allow-extra-args? true
      :spec {:ip       {:desc "Target RPI host or IP" :require true :coerce :string}
-            :out      {:desc "Host folder for recording.mkv and report.txt" :default "tmp/screen/recording"}
+            :out      {:desc "Host folder for recording.mkv and report.edn" :default "tmp/screen/recording"}
             :fps      {:desc "Frames per second to record" :default 60 :coerce :long}
             :pointer  {:desc "Draw the pointer in the video; its movement then counts as change" :coerce :boolean}
             :timeout  {:desc "Seconds to wait for a still screen before starting anyway" :default 10 :coerce :long}
@@ -222,4 +224,12 @@
             :xauth    {:desc "Xauthority path on the device" :default "/home/ujima/.Xauthority"}
             :user     {:desc "SSH user"     :default "ujima" :coerce :string}
             :password {:desc "SSH password" :default "ujima" :coerce :string}
-            :port     {:desc "SSH port"     :default "22"    :coerce :string}}}}})
+            :port     {:desc "SSH port"     :default "22"    :coerce :string}}}
+
+    "compare"
+    {:usage compare/usage
+     :target compare/compare!
+     :args [:a :b :box]
+     :spec {:a   {:desc "A recording's folder, the one to compare against" :require true :coerce :string}
+            :b   {:desc "Another recording of the same commands" :require true :coerce :string}
+            :box {:desc "The part of the screen to compare, as x,y,w,h" :require true :coerce :string}}}}})

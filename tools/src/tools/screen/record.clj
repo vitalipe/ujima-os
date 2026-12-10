@@ -20,7 +20,9 @@
        "  mouse-click left|middle|right [seconds]  in place; held that long\n"
        "  key <key> [seconds]                      down and up; held that long\n"
        "  key-down <key> [seconds]                 stays down until key-up or the end\n"
-       "  key-up <key> [seconds]"))
+       "  key-up <key> [seconds]\n"
+       "\n"
+       "Prints the report and writes recording.mkv and report.edn, the report as data, into --out."))
 
 
 (defn- fail! [msg]
@@ -186,23 +188,26 @@
           {}
           (remove str/blank? (str/split-lines (slurp (str file))))))
 
-(defn- read-recording
+(defn read-recording
   "One ffmpeg pass over the video -> {:frames [{:t seconds :ck checksum}] :changes
    {frame-index {:box [x1 y1 x2 y2] :amount}}}: when each frame was taken, and where and how
    much it differs from the one before. The amount is the difference summed over the frame,
-   in pixels' worth of a full black-to-white change.
+   in pixels' worth of a full black-to-white change. PART, [x y w h], reads only that part
+   of the screen.
 
    Both come from the video itself, not the recorder's log: a device that stalls delivers
    frames in a burst, and the file keeps only one per millisecond."
-  [video [w h]]
-  (let [dir (fs/create-temp-dir {:prefix "ujima-record-"})]
+  [video size part]
+  (let [[px py w h] (or part (into [0 0] size))
+        dir         (fs/create-temp-dir {:prefix "ujima-record-"})]
     (try
       (let [{:keys [err]}
             (p/shell {:dir (str dir) :out :string :err :string}
                      "ffmpeg" "-hide_banner" "-nostats" "-i" (str (fs/absolutize video))
                      ;; the three channels are summed before the grey step: its luma weights
                      ;; would round a one-level change in one channel down to nothing
-                     "-vf" (str "showinfo,tblend=all_mode=difference,"
+                     "-vf" (str (when part (str "crop=" w ":" h ":" px ":" py ","))
+                                "showinfo,tblend=all_mode=difference,"
                                 "colorchannelmixer=rr=1:rg=1:rb=1:gr=1:gg=1:gb=1:br=1:bg=1:bb=1,"
                                 "format=gray,bbox=min_val=0,signalstats,"
                                 "metadata=mode=print:file=changes.txt")
@@ -215,7 +220,8 @@
                        (map (fn [block]
                               (let [n   (parse-long (re-find #"^\d+" block))
                                     k   (fn [key] (some-> (re-find (re-pattern (str key "=([0-9.]+)")) block) second))
-                                    box (mapv #(some-> (k (str "bbox\\." %)) parse-long) ["x1" "y1" "x2" "y2"])]
+                                    box (mapv #(some-> (k (str "bbox\\." %1)) parse-long (+ %2))
+                                              ["x1" "y1" "x2" "y2"] [px py px py])]
                                 ;; the pass compares each frame with the next, so its frame n is video frame n+1
                                 [(inc n) {:box    (when (every? some? box) box)
                                           :amount (Math/round (/ (* (parse-double (k "YAVG")) w h) 255.0))}])))
@@ -315,6 +321,45 @@
                       :when (> gap (/ 3.0 fps))]
                   [(t (dec i)) (str "no frame for " (Math/round (* 1000 gap)) " ms: the device stalled")])))}))
 
+(defn- report-data
+  "The report as data, for report.edn; a box is [x y w h]."
+  [{:keys [steps runs frames end gap same-end? flags]} {:keys [fps size bytes state blank? said]}]
+  (let [ms #(/ (Math/round (* 1000.0 %)) 1000.0)]
+    (array-map
+      :fps         fps
+      :size        size
+      :frames      frames
+      :seconds     (ms end)
+      :longest-gap (ms gap)
+      :bytes       bytes
+      :start       (keyword (or state "unknown"))
+      :blank?      blank?
+      :said        (vec (distinct said))
+      :steps       (mapv (fn [{:keys [text start from to xdo]}]
+                           {:text text :start (ms start) :from (ms from) :to (ms to) :input? (some? xdo)})
+                         steps)
+      :changes     (mapv (fn [{:keys [from to changed box amounts]}]
+                           {:from    (ms from)
+                            :to      (ms to)
+                            :frames  changed
+                            :box     (when-let [[x1 y1 x2 y2] box]
+                                       [x1 y1 (inc (- x2 x1)) (inc (- y2 y1))])
+                            :amounts amounts})
+                         runs)
+      :flags       (mapv (fn [[t text]] {:at (ms t) :text text}) flags)
+      :same-end?   same-end?)))
+
+(defn- edn-text
+  "DATA as EDN a person can read too: a key a line, and a step, change or flag a line."
+  [data]
+  (str "{"
+       (str/join "\n "
+                 (for [[k v] data]
+                   (if (and (vector? v) (map? (first v)))
+                     (str k "\n [" (str/join "\n  " (map pr-str v)) "]")
+                     (str k " " (pr-str v)))))
+       "}\n"))
+
 (defn- wrap-numbers [numbers indent]
   (->> (partition-all 20 numbers)
        (map #(str/join " " %))
@@ -341,7 +386,7 @@
       "\n"
       (concat
         [(fmt "%d frames in %.2f s (%d fps asked, longest gap %d ms), %s, %.1f MB"
-              frames end fps (Math/round (* 1000 gap)) size (/ bytes 1048576.0))
+              frames end fps (Math/round (* 1000 gap)) (str/join "x" size) (/ bytes 1048576.0))
          (if (= "still" state)
            "the screen was still before the first frame"
            "the screen was STILL CHANGING when the recording started")]
@@ -411,18 +456,18 @@
           (fs/create-dirs out)
           (fs/move (fs/path tmp "recording.mkv") (fs/path out "recording.mkv") {:replace-existing true})
           (let [video   (fs/path out "recording.mkv")
-                {:keys [frames changes]} (read-recording video size)
-                text    (report-text
-                          (analyse planned frames (read-inputs (fs/path tmp "inputs.log")) changes fps)
-                          {:fps    fps
-                           :size   (str/join "x" size)
-                           :bytes  (fs/size video)
-                           :state  (some->> notes (keep #(re-matches #"start (still|moving) \d+" %)) first second)
-                           :blank? (boolean (some #{"blank"} notes))
-                           :said   (remove #(or (str/blank? %) (re-matches #"start \S+ \d+|blank" %)) notes)
-                           :agree? (= (set (changed-frames frames))
-                                      (set (for [[n {:keys [box]}] changes :when box] n)))})]
-            (spit (str (fs/path out "report.txt")) (str text "\n"))
+                {:keys [frames changes]} (read-recording video size nil)
+                report  (analyse planned frames (read-inputs (fs/path tmp "inputs.log")) changes fps)
+                about   {:fps    fps
+                         :size   size
+                         :bytes  (fs/size video)
+                         :state  (some->> notes (keep #(re-matches #"start (still|moving) \d+" %)) first second)
+                         :blank? (boolean (some #{"blank"} notes))
+                         :said   (remove #(or (str/blank? %) (re-matches #"start \S+ \d+|blank" %)) notes)
+                         :agree? (= (set (changed-frames frames))
+                                    (set (for [[n {:keys [box]}] changes :when box] n)))}
+                text    (report-text report about)]
+            (spit (str (fs/path out "report.edn")) (edn-text (report-data report about)))
             (println (str "recording " video))
             (println text)
             {:ip ip :out (str out)}))

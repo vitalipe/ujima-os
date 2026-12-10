@@ -69,6 +69,7 @@ bb screen click <ip> <x> <y>                          synthetic input on the dev
 bb screen type <ip> <text>
 bb screen key <ip> <chord>
 bb screen record <ip> [--out <dir>] <command>...      record the display while timed inputs play: a video and a report
+bb screen compare <dir> <dir> <x,y,w,h>               two recordings of the same commands, input by input, inside one box
 
 bb circle sim up --range <a.b.c.x-y>                  fake a circle of machines on real LAN addresses (needs root)
 bb circle sim down                                    stop the sim and release its addresses
@@ -250,6 +251,7 @@ bb dev vnc <ip>                               # interactive VNC mirror of the sc
 bb screen shot <ip>                           # one frame -> tmp/screen/ujima-screen.png, once the screen is still
 bb screen click <ip> 640 400                  # synthetic input on :0
 bb screen record <ip> wait 0.3  mouse-move 731,463 0.2  wait 1    # glide onto a tile, recorded -> tmp/screen/recording/
+bb screen compare tmp/before tmp/after 261,175,583,322   # what the same inputs did differently there; exits 1 if anything
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
 bb dev reboot <ip>                            # reboot, back when a NEW boot answers
 bb dev state <ip>                             # what the device says about itself (HTTP, no ssh)
