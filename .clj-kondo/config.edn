@@ -1,5 +1,8 @@
 ;; Teaches clj-kondo (and clojure-lsp, which runs it) the macros of this repo.
-{:hooks
+{;; a (comment ...) block is example code: not linted
+ :skip-comments true
+
+ :hooks
  {:analyze-call
   {;; the shell DSL: a bare word is a literal token, everything else is Clojure
    lib.shell/$                 hooks.shell/words
