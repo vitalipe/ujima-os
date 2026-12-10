@@ -7,6 +7,8 @@
 
      push <ip> runtime   deploy the runtime live: run the runtime script (= `script runtime` —
                          stages runtime/ src + config + both wrappers), then restart ujima.service.
+     push <ip> desktop   deploy the desktop live: run the desktop script (mirrors desktop/, compiles
+                         its native pieces on the device), restart ujima.service, wait for a new shell.
      upgrade <ip> <pack> install a pack into the device's INACTIVE slot and carry its settings
                          over. Touches no boot config; re-running is cheap.
      boot <ip>           try-boot the prepared slot, then keep it (--no-commit to stay on trial).
@@ -125,8 +127,11 @@
 
 ;; What `push <target>` knows how to deploy: the image script that stages it (the copy) and the
 ;; systemd unit to restart so the new code takes effect. A new deployable target is one entry.
+;; The desktop is one unit: its script mirrors desktop/ and compiles the native pieces on the
+;; device, and the whole session restarts, so nothing of it is left running stale.
 (def ^:private push-targets
-  {"runtime" {:script "runtime" :service "ujima"}})
+  {"runtime" {:script "runtime" :service "ujima"}
+   "desktop" {:script "desktop" :service "ujima" :shell? true}})
 
 
 (defn- ujimad-pid
@@ -136,17 +141,54 @@
     (when ok? (not-empty (str/trim (str out))))))
 
 
+(defn- shell-pid [transport]
+  (let [{:keys [ok? out]} (remote-sh? transport "pgrep -x ujima-shell | head -1")]
+    (when ok? (not-empty (str/trim (str out))))))
+
+
+(defn- shell-restarts [transport]
+  (let [{:keys [out]} (remote-sh? transport "systemctl --user show ujima-shell -p NRestarts --value")]
+    (or (parse-long (str/trim (str out))) 0)))
+
+
+(defn- await-shell!
+  "The shell is a user unit the session starts. A QML error leaves it failing and the desktop
+   blank, so a desktop push is not done until a NEW shell is up."
+  [transport ip old-pid]
+  (println "waiting for a fresh shell...")
+  (loop [tries 0 seen nil]
+    (let [pid      (shell-pid transport)
+          restarts (shell-restarts transport)
+          seen     (or seen restarts)]
+      (cond
+        (and pid (not= pid old-pid)
+             (:ok? (remote-sh? transport "systemctl --user is-active -q ujima-shell")))
+        (println (str "the shell is up (pid " pid ", was " (or old-pid "none") ")"))
+
+        ;; systemd keeps restarting a shell that exits: twice more is a shell that cannot load
+        (or (>= tries 30) (>= (- restarts seen) 2))
+        (do (println "the shell said:")
+            (remote-exec! transport (str "journalctl --user _COMM=ujima-shell -n 12 --no-pager -q -o cat"
+                                         " | awk '!seen[$0]++' || true"))
+            (throw (ex-info (str "the shell does not come up on " ip " — the desktop is blank until a "
+                                 "push that loads")
+                            {:type :lib.cli/user-error})))
+
+        :else (do (Thread/sleep 1000) (recur (inc tries) seen))))))
+
+
 (defn push!
   "Entry for `dev push <ip> <target>`: stage + run the target's image script (the copy, via
    script!), then restart its systemd unit so the new code is live — and REFUSE to report
    success until a FRESH ujimad pid is seen. The PAMName/logind session leak (see ujimaify
    session/ujima.service) once let a 'successful' restart leave an orphan session serving OLD code;
-   never trust a push without a new pid. Today only \"runtime\" (the runtime script ->
-   ujima.service); a new target is one entry in push-targets."
+   never trust a push without a new pid. \"desktop\" also waits for a new shell. A new target
+   is one entry in push-targets."
   [{:keys [target ip] :as opts}]
-  (if-let [{:keys [script service]} (get push-targets target)]
-    (let [result    (script! (assoc opts :script script))
-          transport (ssh-transport opts)
+  (if-let [{:keys [script service shell?]} (get push-targets target)]
+    (let [transport (ssh-transport opts)
+          old-shell (shell-pid transport)
+          result    (script! (assoc opts :script script))
           old-pid   (ujimad-pid transport)]
       (println (str "restarting " service " on " ip))
       (remote-exec! transport (str "sudo systemctl restart " service))
@@ -163,6 +205,8 @@
                             {:ip ip :old-pid old-pid}))
 
             :else (do (Thread/sleep 3000) (recur (inc tries))))))
+      (when shell?
+        (await-shell! transport ip old-shell))
       (println (str "tail logs:  journalctl -u " service " -f"))
       (assoc result :restarted service))
     (throw (ex-info (str "unknown push target: " target
@@ -639,11 +683,11 @@
 (def cli
   {"dev"
    {"push"
-    {:usage "Usage: dev push <ip> runtime [--user ujima] [--password ujima] [--port 22]"
+    {:usage "Usage: dev push <ip> runtime|desktop [--user ujima] [--password ujima] [--port 22]"
      :target push!
      :args [:ip :target]
      :spec {:ip       {:desc "Target RPI host or IP" :require true :coerce :string}
-            :target   {:desc "What to push (runtime)" :require true :coerce :string}
+            :target   {:desc "What to push: runtime or desktop" :require true :coerce :string}
             :user     {:desc "SSH user"     :default "ujima" :coerce :string}
             :password {:desc "SSH password" :default "ujima" :coerce :string}
             :port     {:desc "SSH port"     :default "22"    :coerce :string}}}

@@ -1,13 +1,14 @@
 (ns pipeline.desktop.native
-  "The desktop's native pieces, compiled INSIDE the image chroot (aarch64 under qemu) from the
-   mirrored /ujima/desktop tree, so an image build produces them with no device in the loop:
-   the two Qt Quick hosts (the Files app, the shell) and the GTK chooser module. Only the
-   image build compiles: a live `dev script desktop` skips this (the toolchain is not image
-   content; a live device keeps what it built by hand). Every target's build-deps are installed
-   once before the builds and purged once after; the Files app's declared runtime
-   (os/apps/files/install.edn) is pinned manual so the purge keeps it — the Qt Quick runtime
-   itself is core (the install stage), the shell's floor."
+  "The desktop's native pieces, compiled from the mirrored /ujima/desktop tree: the two Qt
+   Quick hosts (the Files app, the shell) and the GTK chooser module. The image build compiles
+   them INSIDE the chroot (aarch64 under qemu), with no device in the loop: every target's
+   build-deps are installed once before the builds and purged once after; the Files app's
+   declared runtime (os/apps/files/install.edn) is pinned manual so the purge keeps it — the
+   Qt Quick runtime itself is core (the install stage), the shell's floor. A live `dev push
+   desktop` compiles them on the device the same way, with the toolchain a dev image keeps;
+   it installs nothing."
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [babashka.fs :as fs]
             [lib.shell :refer [sh! sh?]]))
 
@@ -63,29 +64,47 @@
 (defn- secs [t0] (format "%.0fs" (/ (- (System/nanoTime) t0) 1e9)))
 
 
+(defn build-deps
+  "Every package the native builds need. A dev image keeps them, so a device can build too."
+  []
+  (vec (distinct (mapcat :build-deps targets))))
+
+
+(defn require-toolchain!
+  "Only the image build installs packages: a device must already hold the toolchain. Called
+   before the mirror, so a refusal leaves the device as it was."
+  []
+  (when-not (image-chroot?)
+    (when-let [missing (seq (remove installed? (build-deps)))]
+      (throw (ex-info (str "this device cannot build the desktop's native pieces — missing: "
+                           (str/join " " missing)
+                           "\ninstall them once:  sudo apt-get install -y --no-install-recommends "
+                           (str/join " " (build-deps)))
+                      {:missing (vec missing)})))))
+
+
 (defn build!
   [project]
-  (if-not (image-chroot?)
-    (println "native: not the image chroot — keeping whatever the device built")
-    (let [present (filter #(fs/exists? (str (:src %) "/" (:marker %))) targets)
-          missing (remove installed? (distinct (mapcat :build-deps present)))
-          t0      (System/nanoTime)]
-      (doseq [{:keys [name src]} (remove (set present) targets)]
-        (println "native:" name "— no source at" src ", nothing to build"))
-      (when (seq missing)
-        (when-not (seq (fs/glob "/var/lib/apt/lists" "*Packages"))
-          (sh! :apt-get "update"))
-        ;; the Files app's runtime rides along explicitly (= manual), so the purge can't take it
-        (apply sh! :apt-get "install" "-y" "--no-install-recommends" (concat (runtime-deps project) missing))
-        (println "native: build-deps installed in" (secs t0)))
+  (require-toolchain!)
+  (let [present (filter #(fs/exists? (str (:src %) "/" (:marker %))) targets)
+        missing (remove installed? (distinct (mapcat :build-deps present)))
+        t0      (System/nanoTime)]
+    (doseq [{:keys [name src]} (remove (set present) targets)]
+      (println "native:" name "— no source at" src ", nothing to build"))
+    (when (seq missing)
+      (when-not (seq (fs/glob "/var/lib/apt/lists" "*Packages"))
+        (sh! :apt-get "update"))
+      ;; the Files app's runtime rides along explicitly (= manual), so the purge can't take it
+      (apply sh! :apt-get "install" "-y" "--no-install-recommends" (concat (runtime-deps project) missing))
+      (println "native: build-deps installed in" (secs t0)))
 
-      (doseq [{:keys [name build!]} present]
-        (let [t1 (System/nanoTime)]
-          (build!)
-          (println "native:" name "built in" (secs t1))))
+    (doseq [{:keys [name build!]} present]
+      (let [t1 (System/nanoTime)]
+        (build!)
+        (println "native:" name "built in" (secs t1))))
 
-      (when (seq missing)
-        (let [t2 (System/nanoTime)]
-          ;; the dev headers and whatever only they pulled in go; the runtimes above are manual
-          (apply sh! :apt-get "purge" "-y" "--auto-remove" missing)
-          (println "native: build-deps purged in" (secs t2)))))))
+    (when (seq missing)
+      (let [t2 (System/nanoTime)]
+        ;; the dev headers and whatever only they pulled in go; the runtimes above are manual
+        (apply sh! :apt-get "purge" "-y" "--auto-remove" missing)
+        (println "native: build-deps purged in" (secs t2))))))

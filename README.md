@@ -58,6 +58,7 @@ bb disk autoboot slot <A|B> settings <img|blockdev> [<name> [<value>]]     a slo
 bb disk info <img|blockdev>                                                slots, install metadata, boot selection
 
 bb dev push <ip> runtime                              deploy the daemon + restart the session
+bb dev push <ip> desktop                              deploy desktop/, compile its native pieces on the device, restart the session
 bb dev script <ip> <name>                             run pipeline script <name> live on the device
 bb dev vnc <ip>                                       interactive VNC mirror of the device's display
 bb dev reboot <ip>                                    reboot and return once a new boot answers
@@ -181,10 +182,12 @@ is the image's. `bb disk slot A from-image <img> <disk>` skips the pack — **de
 only**, shipped installs go through a pack.
 
 For the live iteration loop against a running dev device, `bb dev push <ip> runtime`
-deploys the runtime and restarts the session; `bb dev script <ip> <name>` runs any
-OS script in place. Live deploys ship **code and static files only** — they never
-install packages, so anything that needs a new binary is an image rebuild (the
-failure mode is a quiet "won't open": the spawn throws on the missing binary).
+deploys the runtime and restarts the session, and `bb dev push <ip> desktop` does the
+same for the desktop: it runs the desktop script, which compiles the shell, the Files
+app and the chooser on the device with the toolchain a dev image keeps.
+`bb dev script <ip> <name>` runs any OS script in place. Live deploys **never install
+packages**, so anything that needs a new package is an image rebuild (the failure mode
+is a quiet "won't open": the spawn throws on the missing binary).
 
 
 ## Disk layout
@@ -255,6 +258,7 @@ bb screen record <ip> wait 0.3  mouse-move 731,463 0.2  wait 1    # glide onto a
 bb screen compare tmp/before tmp/after 261,175,583,322   # what the same inputs did differently there; exits 1 if anything
 bb screen frames tmp/before tmp/after 0.8-1.1 660,709,364,50   # those 0.3 s frame by frame, both recordings -> tmp/screen/frames.png
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
+bb dev push <ip> desktop                       # deploy the desktop (shell, Files, apps); back when a new shell is up
 bb dev reboot <ip>                            # reboot, back when a NEW boot answers
 bb dev state <ip>                             # what the device says about itself (HTTP, no ssh)
 bb dev wait <ip> desktop/running/id files     # until a fact `state` prints holds that value

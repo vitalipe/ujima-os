@@ -19,6 +19,8 @@
 
 (defn run! [{:keys [project]}]
   (with-console-out
+    ;; before the mirror below removes the binaries it could not rebuild
+    (native/require-toolchain!)
     (let [src (str project "/desktop")]
       (if (fs/exists? src)
         (do                                   ;; clean-mirror, preserving the exec bit (cp -a)
@@ -28,7 +30,7 @@
         (println "desktop: no desktop/ yet — scaffold no-op")))
 
     ;; the native pieces (the Files and shell hosts, the chooser module): compiled from the
-    ;; mirrored tree, image builds only
+    ;; mirrored tree
     (native/build! project)
 
     ;; the skin: Public Sans (shell face) + Nordic + the GTK defaults that point at them

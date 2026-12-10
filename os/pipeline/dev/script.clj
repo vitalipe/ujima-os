@@ -10,9 +10,10 @@
 
    `project` is the read-only repo bind inside the chroot (default /ujima-src)."
   (:require [clojure.string :as str]
-            [lib.shell :refer [$! with-console-out]]
+            [lib.shell :refer [$! sh! with-console-out]]
             [babashka.fs :as fs]
-            [build.files :as files]))
+            [build.files :as files]
+            [pipeline.desktop.native :as native]))
 
 
 (defn run! [{:keys [project]}]
@@ -26,6 +27,9 @@
     ($! apt-get update)
     ($! apt-get install -y --no-install-recommends
         "openssh-server" "rsync" "x11vnc" "maim" "xdotool" "ffmpeg")
+    ;; the toolchain the desktop stage purged: a dev box compiles the desktop's native pieces
+    ;; itself on `dev push <ip> desktop`
+    (apply sh! :apt-get "install" "-y" "--no-install-recommends" (native/build-deps))
     ($! systemctl enable "ssh")
     ;; Bake host keys into the rootfs now so they stay stable when a dev box runs under the
     ;; read-only overlay (dev-kit lock-fs): sshd then reads them from the ro lower instead of
