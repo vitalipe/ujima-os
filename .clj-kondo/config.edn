@@ -2,6 +2,9 @@
 {;; a (comment ...) block is example code: not linted
  :skip-comments true
 
+ ;; the dev REPL's namespace: its requires are there for typing at the prompt
+ :output {:exclude-files ["tools/src/tools/repl\\.clj$"]}
+
  :hooks
  {:analyze-call
   {;; the shell DSL: a bare word is a literal token, everything else is Clojure
@@ -23,7 +26,10 @@
    ujima.upgrade/with-slot-chroot              hooks.binding/bind-first}}
 
  :linters
- {;; the catch-all of a cond may be any keyword that says what it is, not only :else
+ {;; the language server's own rule does not follow :exclude-files
+  :clojure-lsp/unused-public-var {:exclude #{tools.repl}}
+
+  ;; the catch-all of a cond may be any keyword that says what it is, not only :else
   :cond-else {:level :off}
 
   :unresolved-symbol
