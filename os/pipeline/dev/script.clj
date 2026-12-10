@@ -1,7 +1,7 @@
 (ns pipeline.dev.script
   "Runs INSIDE the target chroot as root. Layers DEV-only conveniences onto a configured ujima
-   image: an SSH server for headless access, x11vnc + maim + xdotool for the desktop relay
-   (`tools dev view` / `dev screenshot` / `dev click|type|key`), the dev kit (os/pipeline/dev/kit ->
+   image: an SSH server for headless access, x11vnc + maim + xdotool + ffmpeg for the desktop relay
+   (`tools dev vnc` / `screen shot|click|type|key|record`), the dev kit (os/pipeline/dev/kit ->
    /ujima/dev: wifi, lock-fs, peek, the build-* producers), a tagged shell prompt, and the
    loopback audio rig. Not part of the release pipeline — run on dev images only; nothing
    under os/pipeline/dev/ may ship in a release.
@@ -18,13 +18,14 @@
 (defn run! [{:keys [project]}]
   (with-console-out
     ;; headless dev access: SSH server (raspios ships it present-but-disabled) + rsync, plus the
-    ;; desktop-relay tools — x11vnc (interactive `dev view`), maim (one-shot `dev screenshot`), and
-    ;; xdotool (synthetic input for `dev click|type|key`). DEV-ONLY by design: a VNC server +
+    ;; desktop-relay tools — x11vnc (interactive `dev vnc`), maim (one-shot `screen shot`),
+    ;; xdotool (synthetic input for `screen click|type|key`) and ffmpeg (the recorder
+    ;; `screen record` drives; its script is sent on each call, never installed). DEV-ONLY by design: a VNC server +
     ;; synthetic-input tooling are remote-control surfaces that must never ship in a release image,
     ;; so they go here (release skips this script), NOT in the install stage.
     ($! apt-get update)
     ($! apt-get install -y --no-install-recommends
-        "openssh-server" "rsync" "x11vnc" "maim" "xdotool")
+        "openssh-server" "rsync" "x11vnc" "maim" "xdotool" "ffmpeg")
     ($! systemctl enable "ssh")
     ;; Bake host keys into the rootfs now so they stay stable when a dev box runs under the
     ;; read-only overlay (dev-kit lock-fs): sshd then reads them from the ro lower instead of

@@ -59,14 +59,16 @@ bb disk info <img|blockdev>                                                slots
 
 bb dev push <ip> runtime                              deploy the daemon + restart the session
 bb dev script <ip> <name>                             run pipeline script <name> live on the device
-bb dev view <ip>                                      interactive VNC mirror of the device's display
-bb dev screenshot <ip> [--now] [--timeout 10]         one-frame PNG of the device's display, once it is still
-bb dev click <ip> <x> <y>                             synthetic input on the device
-bb dev type <ip> <text>
-bb dev key <ip> <chord>
+bb dev vnc <ip>                                       interactive VNC mirror of the device's display
 bb dev reboot <ip>                                    reboot and return once a new boot answers
 bb dev state <ip> [<path>]                            the device's own machine tree, one fact per line
 bb dev wait <ip> <path> <value> [--timeout 120]       until a fact `state` prints holds that value
+
+bb screen shot <ip> [--now] [--timeout 10]            one-frame PNG of the device's display, once it is still
+bb screen click <ip> <x> <y>                          synthetic input on the device
+bb screen type <ip> <text>
+bb screen key <ip> <chord>
+bb screen record <ip> [--out <dir>] <command>...      record the display while timed inputs play: a video and a report
 
 bb circle sim up --range <a.b.c.x-y>                  fake a circle of machines on real LAN addresses (needs root)
 bb circle sim down                                    stop the sim and release its addresses
@@ -98,7 +100,7 @@ additionally wants `sshpass` and `rsync`.
 
 ```
 sudo bb build rpi pack          # release artifact
-sudo bb build rpi pack --dev    # dev artifact (`bb dev` commands require it)
+sudo bb build rpi pack --dev    # dev artifact (`bb dev` and `bb screen` commands require it)
 ```
 
 Dev images are wide open by design — ssh with the default `ujima/ujima` login and
@@ -244,9 +246,10 @@ driven from here without reflashing it: mirror its screen, pull a single frame,
 send synthetic input, or deploy the daemon and restart its session in place.
 
 ```
-bb dev view <ip>                              # interactive VNC mirror of the screen
-bb dev screenshot <ip>                        # one frame -> tmp/screen/ujima-screen.png, once the screen is still
-bb dev click <ip> 640 400                     # synthetic input on :0
+bb dev vnc <ip>                               # interactive VNC mirror of the screen
+bb screen shot <ip>                           # one frame -> tmp/screen/ujima-screen.png, once the screen is still
+bb screen click <ip> 640 400                  # synthetic input on :0
+bb screen record <ip> wait 0.3  mouse-move 731,463 0.2  wait 1    # glide onto a tile, recorded -> tmp/screen/recording/
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
 bb dev reboot <ip>                            # reboot, back when a NEW boot answers
 bb dev state <ip>                             # what the device says about itself (HTTP, no ssh)

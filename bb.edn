@@ -33,9 +33,14 @@
    :task (apply cli/-main "disk" *command-line-args*)}
 
   dev
-  {:doc "A running device: push | upgrade | boot | script | view | screenshot | click | type | key | reboot | state | wait"
+  {:doc "A running device: push | upgrade | boot | script | vnc | reboot | state | wait"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "dev" *command-line-args*)}
+
+  screen
+  {:doc "A running device's screen: shot | click | type | key | record"
+   :requires ([tools.cli :as cli])
+   :task (apply cli/-main "screen" *command-line-args*)}
 
   circle
   {:doc "The console dev loop: console up <self-ip> | sim up --range <a-b> | sim down"
