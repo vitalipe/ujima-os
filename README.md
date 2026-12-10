@@ -57,13 +57,16 @@ bb disk autoboot slot <A|B> activate <img|blockdev>                        set t
 bb disk autoboot slot <A|B> settings <img|blockdev> [<name> [<value>]]     a slot's settings: all | get | set (--scope circle|device)
 bb disk info <img|blockdev>                                                slots, install metadata, boot selection
 
-bb dev push <ip> runtime                               deploy the daemon + restart the session
+bb dev push <ip> runtime                              deploy the daemon + restart the session
 bb dev script <ip> <name>                             run pipeline script <name> live on the device
 bb dev view <ip>                                      interactive VNC mirror of the device's display
 bb dev screenshot <ip>                                one-frame PNG of the device's display
 bb dev click <ip> <x> <y>                             synthetic input on the device
 bb dev type <ip> <text>
 bb dev key <ip> <chord>
+bb dev reboot <ip>                                    reboot and return once a new boot answers
+bb dev state <ip> [<path>]                            the device's own machine tree, one fact per line
+bb dev wait <ip> <path> <value> [--timeout 120]       until a fact `state` prints holds that value
 
 bb circle sim up --range <a.b.c.x-y>                  fake a circle of machines on real LAN addresses (needs root)
 bb circle sim down                                    stop the sim and release its addresses
@@ -245,6 +248,9 @@ bb dev view <ip>                              # interactive VNC mirror of the sc
 bb dev screenshot <ip>                        # one frame -> tmp/screen/ujima-screen.png
 bb dev click <ip> 640 400                     # synthetic input on :0
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
+bb dev reboot <ip>                            # reboot, back when a NEW boot answers
+bb dev state <ip>                             # what the device says about itself (HTTP, no ssh)
+bb dev wait <ip> desktop/running/id files     # until a fact `state` prints holds that value
 ```
 
 ### Circle

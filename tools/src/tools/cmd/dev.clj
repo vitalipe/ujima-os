@@ -17,14 +17,22 @@
      click <ip> x y      synthetic pointer click at (x,y) on :0 (xdotool).
      type <ip> <text>    type a literal string on :0 (xdotool).
      key <ip> <chord>    send a key/chord on :0 — e.g. ctrl+f, Return, super+2 (xdotool).
+     reboot <ip>         reboot and return once a NEW boot answers on its API and ssh.
+     state <ip> [<path>] the device's own open machine tree, one fact per line (HTTP, no ssh).
+     wait <ip> <path> <value>
+                         until a fact in that tree holds <value>.
 
    All talk to the device over sshpass+ssh with default ujima/ujima creds (dev boxes; see the
    public-access threat model). No live-safe gating: `script` runs whatever you name — note
    cleanup/base/ujimaify are destructive on a running box."
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
+            [clojure.pprint :refer [pprint]]
             [babashka.fs :as fs]
+            [babashka.http-client :as http]
             [babashka.process :as p]
+            [lib.cli :as cli]
+            [lib.edn :refer [json->edn]]
             [build.scripts         :as scripts]
             [ujima.pack :as ujima-pack]
             [lib.task.flow :refer [flow <step!]]
@@ -519,6 +527,190 @@
   {:key chord})
 
 
+;; ---------------------------------------------------------------------------
+;; state + wait: the device's own open tree (GET /api/query/machine), no ssh
+;; ---------------------------------------------------------------------------
+
+(def ^:private api-port 1337)
+
+(def ^:private http-client (delay (http/client {:connect-timeout 2000})))
+
+
+(defn- machine-tree
+  "The device's open machine tree, nil when it does not answer."
+  [ip]
+  (try
+    (let [{:keys [status body]} (http/get (str "http://" ip ":" api-port "/api/query/machine")
+                                          {:client @http-client :timeout 3000 :throw false})]
+      (when (= 200 status)
+        (json->edn body)))
+    (catch Exception _ nil)))
+
+
+(defn- ->fact-path
+  "`desktop/running` -> [:desktop :running], the spelling `state` prints."
+  [s]
+  (mapv keyword (remove str/blank? (str/split (str s) #"/"))))
+
+
+(defn- fact-name [path]
+  (str/join "/" (map name path)))
+
+
+(defn- fact-at
+  "The value at PATH, ::none when a map on the way lacks the key — a typo. A walk that
+   meets nil reads nil: `desktop/running` is nil at home and a map with an app open, so
+   `desktop/running/id` must read nil there, not fail."
+  [tree path]
+  (reduce (fn [node k]
+            (cond
+              (nil? node)                             (reduced nil)
+              (and (map? node) (contains? node k))    (get node k)
+              :else                                   (reduced ::none)))
+          tree
+          path))
+
+
+(defn- has-fact? [tree path]
+  (not= ::none (fact-at tree path)))
+
+
+(defn- facts
+  "A subtree as [path value] leaves, by name; a list is one leaf."
+  [path node]
+  (if (map? node)
+    (->> (sort-by (comp str key) node)
+         (mapcat (fn [[k v]] (facts (conj path k) v))))
+    [[path node]]))
+
+
+(defn- fact-text [v]
+  (cond
+    (nil? v)     "nil"
+    (keyword? v) (name v)
+    :else        (str v)))
+
+
+(defn- show-fact [v]
+  (cond
+    (and (sequential? v) (some coll? v)) (str "(" (count v) " items)")
+    (sequential? v)                      (str "[" (str/join " " (map fact-text v)) "]")
+    :else                                (fact-text v)))
+
+
+(defn- holds?
+  "A fact holds WANTED when its text is WANTED, or it is a list with such an element."
+  [value wanted]
+  (if (sequential? value)
+    (boolean (some #(= wanted (fact-text %)) value))
+    (= wanted (fact-text value))))
+
+
+(defn state!
+  "Print the device's machine tree, or the part under PATH: one `path value` line per fact,
+   spelled the way `wait` takes it."
+  [{:keys [ip path]}]
+  (let [tree (machine-tree ip)
+        path (->fact-path path)]
+    (when-not tree
+      (cli/user-error! (str ip " does not answer on :" api-port) {}))
+    (when-not (has-fact? tree path)
+      (cli/user-error! (str "no fact " (fact-name path) " — see `bb dev state " ip "`") {}))
+    (let [node (fact-at tree path)]
+      (if (map? node)
+        (let [leaves (facts path node)
+              width  (apply max 0 (map #(count (fact-name (first %))) leaves))]
+          (doseq [[leaf value] leaves]
+            (println (format (str "%-" width "s  %s") (fact-name leaf) (show-fact value)))))
+        (if (and (sequential? node) (some coll? node))
+          (pprint node)
+          (println (show-fact node)))))))
+
+
+(defn- look
+  "One look at the device for wait! -> {:done? :seen}. A path the tree does not have is
+   a typo, not something to wait for."
+  [ip path wanted]
+  (let [tree (machine-tree ip)]
+    (cond
+      (nil? tree)
+      {:seen (str ip " does not answer on :" api-port)}
+
+      (not (has-fact? tree path))
+      (cli/user-error! (str "no fact " (fact-name path) " — see `bb dev state " ip "`") {})
+
+      ;; never a match, and not an error either: the same path can be nil a moment later
+      (map? (fact-at tree path))
+      {:seen (str (fact-name path) " is a group of facts — see `bb dev state " ip " "
+                  (fact-name path) "`")}
+
+      :fact
+      (let [value (fact-at tree path)]
+        {:done? (holds? value wanted)
+         :seen  (str (fact-name path) " is " (show-fact value))}))))
+
+
+(defn wait!
+  "Block until the fact at PATH holds VALUE — a device that does not answer yet is waited
+   for too. Fails after TIMEOUT seconds, saying what it last saw."
+  [{:keys [ip path value timeout]}]
+  (let [path    (->fact-path path)
+        start   (System/currentTimeMillis)
+        elapsed #(format "%.1f s" (/ (- (System/currentTimeMillis) start) 1000.0))]
+    (loop []
+      (let [{:keys [done? seen]} (look ip path value)]
+        (cond
+          done?
+          (println (str seen " after " (elapsed)))
+
+          (> (- (System/currentTimeMillis) start) (* 1000 timeout))
+          (cli/user-error! (str "timed out after " timeout " s: " seen ", wanted " value) {})
+
+          :else
+          (do (Thread/sleep 500)
+              (recur)))))))
+
+
+(defn- boot-id [transport]
+  (let [{:keys [ok? out]} (remote-sh? transport "cat /proc/sys/kernel/random/boot_id")]
+    (when ok?
+      (str/trim (str out)))))
+
+
+(defn reboot!
+  "Reboot the device and return once it is up again. Up is a NEW boot whose API and ssh
+   both answer — the kernel's boot id says new, so a device that has not gone down yet is
+   never mistaken for one that came back."
+  [{:keys [ip timeout] :as opts}]
+  (require-host-cmd! "sshpass" "install it (e.g. apt install sshpass)")
+  (let [transport (update (ssh-transport opts) :ssh-opts into ["-o" "ConnectTimeout=5"])
+        before    (or (boot-id transport)
+                      (cli/user-error! (str ip " does not answer over ssh") {}))
+        start     (System/currentTimeMillis)
+        elapsed   #(format "%.0f s" (/ (- (System/currentTimeMillis) start) 1000.0))]
+    (remote-sh? transport "sudo systemctl reboot")
+    (loop []
+      (let [id   (boot-id transport)
+            tree (when (and id (not= id before))
+                   (machine-tree ip))]
+        (cond
+          tree
+          (println (str "rebooted in " (elapsed) " — slot " (fact-text (fact-at tree [:disk :slot]))
+                        ", " (fact-text (fact-at tree [:image :version]))))
+
+          (> (- (System/currentTimeMillis) start) (* 1000 timeout))
+          (cli/user-error! (str "timed out after " timeout " s: "
+                                (cond
+                                  (= id before) "it never went down"
+                                  id            "ssh answers, the API does not"
+                                  :down         "it does not answer"))
+                           {})
+
+          :else
+          (do (Thread/sleep 1000)
+              (recur)))))))
+
+
 ;; ── the CLI ─────────────────────────────────────────────────────────────────
 
 (def cli
@@ -628,4 +820,32 @@
             :xauth    {:desc "Xauthority path on the device" :default "/home/ujima/.Xauthority"}
             :user     {:desc "SSH user"     :default "ujima" :coerce :string}
             :password {:desc "SSH password" :default "ujima" :coerce :string}
-            :port     {:desc "SSH port"     :default "22"    :coerce :string}}}}})
+            :port     {:desc "SSH port"     :default "22"    :coerce :string}}}
+
+    "reboot"
+    {:usage "Usage: dev reboot <ip> [--timeout 300] [--user ujima] [--password ujima] [--port 22]"
+     :target reboot!
+     :args [:ip]
+     :spec {:ip       {:desc "Target RPI host or IP" :require true :coerce :string}
+            :timeout  {:desc "Seconds before giving up" :default 300 :coerce :long}
+            :user     {:desc "SSH user"     :default "ujima" :coerce :string}
+            :password {:desc "SSH password" :default "ujima" :coerce :string}
+            :port     {:desc "SSH port"     :default "22"    :coerce :string}}}
+
+    "state"
+    {:usage "Usage: dev state <ip> [<path>]"
+     :target state!
+     :args [:ip :path]
+     :spec {:ip   {:desc "Target RPI host or IP" :require true :coerce :string}
+            :path {:desc "A part of the tree, e.g. desktop or net/interfaces/wlan0" :coerce :string}}}
+
+    "wait"
+    {:usage "Usage: dev wait <ip> <path> <value> [--timeout 120]"
+     :target wait!
+     :args [:ip :path :value]
+     :spec {:ip      {:desc "Target RPI host or IP" :require true :coerce :string}
+            :path    {:desc "A fact as `dev state` spells it, e.g. desktop/running/id"
+                      :require true :coerce :string}
+            :value   {:desc "The value to wait for; a list fact holds it when one element is it"
+                      :require true :coerce :string}
+            :timeout {:desc "Seconds before giving up" :default 120 :coerce :long}}}}})

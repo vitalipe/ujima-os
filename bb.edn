@@ -33,7 +33,7 @@
    :task (apply cli/-main "disk" *command-line-args*)}
 
   dev
-  {:doc "A running device over ssh: push | script | view | screenshot | click | type | key"
+  {:doc "A running device: push | upgrade | boot | script | view | screenshot | click | type | key | reboot | state | wait"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "dev" *command-line-args*)}
 
