@@ -1,0 +1,30 @@
+;; Teaches clj-kondo (and clojure-lsp, which runs it) the macros of this repo.
+{:hooks
+ {:analyze-call
+  {;; the shell DSL: a bare word is a literal token, everything else is Clojure
+   lib.shell/$                 hooks.shell/words
+   lib.shell/$!                hooks.shell/words
+   lib.shell/$?                hooks.shell/words
+   lib.shell/$argv             hooks.shell/words
+   lib.shell.command/$argv     hooks.shell/words
+   lib.shell.command/$*        hooks.shell/words-after-spawn
+   ujima.linux.sudo/sudo$      hooks.shell/words
+   ujima.linux.sudo/sudo$!     hooks.shell/words
+   ujima.linux.sudo/sudo$?     hooks.shell/words
+
+   ;; (with-x [sym expr...] body): sym is bound over the body
+   ujima.linux.disk.loop/with-loopback-device  hooks.binding/bind-first
+   ujima.linux.disk.mount/with-mounted         hooks.binding/bind-first
+   ujima.linux.disk.mount/with-mounted-ext4    hooks.binding/bind-first
+   ujima.linux.disk.mount/with-mounted-vfat    hooks.binding/bind-first
+   ujima.upgrade/with-slot-chroot              hooks.binding/bind-first}}
+
+ :linters
+ {;; the catch-all of a cond may be any keyword that says what it is, not only :else
+  :cond-else {:level :off}
+
+  :unresolved-symbol
+  {:exclude [;; a flow's body is given these three by the macro
+             (lib.task.flow/flow   [task* progress! error!])
+             (lib.task.flow/flow!  [task* progress! error!])
+             (lib.task.flow/<step! [task* progress! error!])]}}}

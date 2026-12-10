@@ -1,6 +1,7 @@
 (ns ujima.desktop.app.act
   "The effects on i3, the scopes and the shell's own surfaces; listener thread only. Each
    takes the observed world."
+  (:refer-clojure :exclude [run!])
   (:require [babashka.fs :as fs]
             [ujima.log :as log]
             [ujima.linux.i3      :as i3]

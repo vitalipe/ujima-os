@@ -7,6 +7,7 @@
    that also read or poll that timeline. A running parent can import child task
    events with `join!!`."
 
+  (:refer-clojure :exclude [run!])
   (:require [clojure.core.async :as async]
             [lib.task.timeline :refer [->TimelineEvent 
                                          terminal-event? 

@@ -7,6 +7,7 @@
      (run! p \"http://b\")    ; another attempt, on its own thread
      (probe->state p)         ; => :running — :new until the first run
      (probe->task p)          ; the attempt, for the task API"
+  (:refer-clojure :exclude [run!])
   (:require [lib.task          :as task]
             [lib.task.timeline :as timeline]))
 

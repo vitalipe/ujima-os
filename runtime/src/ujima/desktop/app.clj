@@ -6,6 +6,7 @@
    The session is in one of three MODES — Multi (the free desktop), Solo (one app), Locked
    (the shell's lock surface on its own workspace, over a remembered app); release! returns to
    Multi from either pin."
+  (:refer-clojure :exclude [run!])
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [ujima.linux.i3 :as i3]

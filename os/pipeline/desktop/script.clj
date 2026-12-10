@@ -8,6 +8,7 @@
    Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> [cleanup].
 
    `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$! with-console-out]]
             [babashka.fs :as fs]
             [clojure.edn :as edn]

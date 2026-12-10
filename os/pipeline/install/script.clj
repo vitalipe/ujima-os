@@ -3,6 +3,7 @@
    Installs runtime packages and the runtime babashka.
 
    `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$! with-console-out]]
             [build.apps :as apps]
             [build.deps :as deps]))
