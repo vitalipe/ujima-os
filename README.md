@@ -60,7 +60,7 @@ bb disk info <img|blockdev>                                                slots
 bb dev push <ip> runtime                              deploy the daemon + restart the session
 bb dev script <ip> <name>                             run pipeline script <name> live on the device
 bb dev view <ip>                                      interactive VNC mirror of the device's display
-bb dev screenshot <ip>                                one-frame PNG of the device's display
+bb dev screenshot <ip> [--now] [--timeout 10]         one-frame PNG of the device's display, once it is still
 bb dev click <ip> <x> <y>                             synthetic input on the device
 bb dev type <ip> <text>
 bb dev key <ip> <chord>
@@ -245,7 +245,7 @@ send synthetic input, or deploy the daemon and restart its session in place.
 
 ```
 bb dev view <ip>                              # interactive VNC mirror of the screen
-bb dev screenshot <ip>                        # one frame -> tmp/screen/ujima-screen.png
+bb dev screenshot <ip>                        # one frame -> tmp/screen/ujima-screen.png, once the screen is still
 bb dev click <ip> 640 400                     # synthetic input on :0
 bb dev push <ip> runtime                       # deploy the daemon, restart the session
 bb dev reboot <ip>                            # reboot, back when a NEW boot answers

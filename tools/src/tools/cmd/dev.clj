@@ -13,7 +13,8 @@
      script <ip> <name>  run <name>.script/run! live on the device — the running-system
                          analog of `bb os script` (which runs the same fn in the build chroot).
      view <ip>           interactive x11vnc mirror of the device's :0 desktop — mouse + keyboard live.
-     screenshot <ip>     pull a one-frame PNG of :0 to the host (a quick look / for Claude to verify).
+     screenshot <ip>     pull a one-frame PNG of :0 to the host (a quick look / for Claude to verify),
+                         once the screen has stopped changing; --now takes it at once.
      click <ip> x y      synthetic pointer click at (x,y) on :0 (xdotool).
      type <ip> <text>    type a literal string on :0 (xdotool).
      key <ip> <chord>    send a key/chord on :0 — e.g. ctrl+f, Return, super+2 (xdotool).
@@ -415,12 +416,56 @@
 ;; the dev stage (a VNC server must never ship in a release image).
 ;; ---------------------------------------------------------------------------
 
+;; frames this far apart, and this many in a row unchanged, make a screen still
+(def ^:private still-gap-s 0.25)
+(def ^:private still-frames 2)
+
+
+(defn- frame-cmd
+  "A shell script for the device that writes one PNG frame to stdout and a report to stderr.
+
+   With STILL?, it grabs raw frames until STILL-FRAMES in a row match the one before (or
+   TIMEOUT-S passes) and writes that frame, reporting `still <ms>` or `moving <ms>`.
+   It reports `blank` for a frame with nothing in it: X draws nothing when no display is
+   connected. The frames live in /tmp and are removed on exit."
+  [display xauth still? timeout-s]
+  (str "export DISPLAY=" display " XAUTHORITY=" xauth "; "
+       "d=$(mktemp -d /tmp/ujima-shot.XXXXXX) || exit 1; "
+       "trap 'rm -rf \"$d\"' EXIT; "
+       (if-not still?
+         "maim \"$d/p.png\" || exit 2; "
+         ;; frames are compared raw: a PNG of a real screen takes ~0.4 s to encode on a Pi
+         (str "grab() { maim -f bmp \"$d/$1\" || exit 2; }; "
+              "grab a; start=$(date +%s%N); same=0; state=moving; "
+              "while :; do"
+              " sleep " still-gap-s "; grab b;"
+              " if cmp -s \"$d/a\" \"$d/b\"; then same=$((same+1)); else same=0; fi;"
+              " mv \"$d/b\" \"$d/a\";"
+              " ms=$(( ($(date +%s%N)-start)/1000000 ));"
+              " if [ $same -ge " still-frames " ]; then"
+              ;; the PNG is that frame only if the screen is the same before and after it
+              "  maim \"$d/p.png\" || exit 2; grab b;"
+              "  if cmp -s \"$d/a\" \"$d/b\"; then state=still; break; fi;"
+              "  same=0; mv \"$d/b\" \"$d/a\";"
+              " fi;"
+              " if [ $ms -ge " (* 1000 timeout-s) " ]; then break; fi; "
+              "done; "
+              "[ $state = still ] || maim \"$d/p.png\" || exit 2; "
+              "echo \"$state $ms\" >&2; "))
+       ;; a 24-bit bmp is a 54-byte header and the pixels: all zero bytes = nothing drawn
+       "[ \"$(maim -f bmp | tail -c +55 | tr -d '\\0' | wc -c)\" -eq 0 ] && echo blank >&2; "
+       "cat \"$d/p.png\""))
+
+
 (defn screenshot!
   "Pull a single PNG frame of the device's live :0 desktop to the host — the still that lets you (or
-   Claude) eyeball a desktop change without opening the interactive viewer. maim writes the PNG to
-   stdout on the device; ssh (no PTY) forwards it 8-bit-clean straight into the host file. Nothing is
-   left on the device (its root is an ephemeral overlay)."
-  [{:keys [ip out display xauth] :as opts}]
+   Claude) eyeball a desktop change without opening the interactive viewer. maim writes the PNG on
+   the device; ssh (no PTY) forwards it 8-bit-clean straight into the host file.
+
+   It waits for the screen to stop changing first, so a capture right after a click shows the
+   result, not the transition; `now` takes the frame at once. A screen that never settles
+   (a video, a spinner) is captured anyway when TIMEOUT seconds pass, and says so."
+  [{:keys [ip out display xauth now timeout] :as opts}]
   (require-host-cmd! "sshpass" "install it (e.g. apt install sshpass)")
   (let [{:keys [password ssh-opts host] :as transport} (ssh-transport opts)
         outf (or out "tmp/screen/ujima-screen.png")]   ;; tmp/ is gitignored — no repo-root droppings
@@ -428,16 +473,29 @@
     (when-not (:ok? (remote-sh? transport "command -v maim >/dev/null"))
       (throw (ex-info (str "maim missing on " ip " — run `bb dev script " ip " dev` to bake it (or reflash a dev image that ships it)")
                       {:ip ip :cmd "maim"})))
-    (let [remote-cmd (str "DISPLAY=" display " XAUTHORITY=" xauth " maim")
-          {:keys [exit]} @(apply p/process {:out :write :out-file (fs/file outf) :err :inherit}
-                                 "sshpass" "-p" password "ssh" (concat ssh-opts [host remote-cmd]))]
+    (let [remote-cmd (frame-cmd display xauth (not now) timeout)
+          {:keys [exit err]} @(apply p/process {:out :write :out-file (fs/file outf) :err :string}
+                                     "sshpass" "-p" password "ssh" (concat ssh-opts [host remote-cmd]))
+          report             (str/split-lines (str err))
+          blank?             (boolean (some #{"blank"} report))
+          [state ms]         (some->> report
+                                      (keep #(re-matches #"(still|moving) (\d+)" %))
+                                      (last)
+                                      (rest))]
       (when-not (zero? exit)
         (throw (ex-info (str "remote maim exited " exit " — is the desktop session up on " display "?")
-                        {:ip ip :exit exit})))
+                        {:ip ip :exit exit :error (str/trim (str err))})))
       (when (or (not (fs/exists? outf)) (zero? (fs/size outf)))
         (throw (ex-info "screenshot produced no data" {:ip ip :out (str outf)})))
-      (println "saved" (str outf))
-      {:ip ip :out (str outf)})))
+      (println (str "saved " outf
+                    (case state
+                      "still"  (format " — still after %.1f s" (/ (parse-long ms) 1000.0))
+                      "moving" (format " — still changing after %.1f s" (/ (parse-long ms) 1000.0))
+                      "")))
+      (when blank?
+        (binding [*out* *err*]
+          (println "the frame is blank — is a display connected and awake?")))
+      {:ip ip :out (str outf) :still? (= "still" state) :blank? blank?})))
 
 
 ;; Host VNC viewers we know how to launch, best first. None ship by default —
@@ -769,11 +827,13 @@
             :port     {:desc "SSH port"     :default "22"    :coerce :string}}}
 
     "screenshot"
-    {:usage "Usage: dev screenshot <ip> [--out tmp/screen/ujima-screen.png] [--display :0] [--xauth /home/ujima/.Xauthority] [--user ujima] [--password ujima] [--port 22]"
+    {:usage "Usage: dev screenshot <ip> [--now] [--timeout 10] [--out tmp/screen/ujima-screen.png] [--display :0] [--xauth /home/ujima/.Xauthority] [--user ujima] [--password ujima] [--port 22]"
      :target screenshot!
      :args [:ip]
      :spec {:ip       {:desc "Target RPI host or IP" :require true :coerce :string}
             :out      {:desc "Host PNG output path" :default "tmp/screen/ujima-screen.png"}
+            :now      {:desc "Take the frame at once, without waiting for a still screen" :coerce :boolean}
+            :timeout  {:desc "Seconds to wait for a still screen before capturing anyway" :default 10 :coerce :long}
             :display  {:desc "X display to grab" :default ":0"}
             :xauth    {:desc "Xauthority path on the device" :default "/home/ujima/.Xauthority"}
             :user     {:desc "SSH user"     :default "ujima" :coerce :string}
