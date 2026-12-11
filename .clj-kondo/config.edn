@@ -25,9 +25,14 @@
    ujima.linux.disk.mount/with-mounted-vfat    hooks.binding/bind-first
    ujima.upgrade/with-slot-chroot              hooks.binding/bind-first}}
 
+ ;; nil reads as "no system disk" and has no writes on purpose: a write on a host throws
+ :config-in-ns {ujima.device.ab {:linters {:missing-protocol-method {:level :off}}}}
+
  :linters
  {;; the language server's own rule does not follow :exclude-files
-  :clojure-lsp/unused-public-var {:exclude #{tools.repl}}
+  ;; an image script's run! is called by name, by the build
+  :clojure-lsp/unused-public-var {:exclude #{tools.repl}
+                                  :exclude-regex #{"pipeline\\.[a-z]+\\.script/run!"}}
 
   ;; the catch-all of a cond may be any keyword that says what it is, not only :else
   :cond-else {:level :off}
