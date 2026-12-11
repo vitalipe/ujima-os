@@ -48,23 +48,3 @@
      ($! cp -a [s] [dst])
      ($! chown -R [(or owner "root:root")] [dst])
      (println "mirrored" src "->" dst))))
-
-
-(defn copy-tree!
-  "Merge a tree onto an existing area (e.g. /home/ujima): a dir is only created when
-   missing — an existing dir's ownership/mode is NEVER touched (cp -a of a tree root
-   re-owns every dir it merges through; it root-owned /home/ujima on HW once). With
-   :owner, everything the tree brought — the src dir's direct children, recursively —
-   is chowned; the area itself never is."
-  ([project src dst] (copy-tree! project src dst {}))
-  ([project src dst {:keys [owner]}]
-   (let [s (source project src)]
-     (doseq [p (sort-by str (fs/glob s "**" {:hidden true}))
-             :let [target (str dst "/" (fs/relativize s p))]]
-       (if (fs/directory? p {:nofollow-links true})
-         (fs/create-dirs target)
-         ($! cp -a [(str p)] [target])))
-     (when owner
-       (doseq [c (fs/list-dir s)]
-         ($! chown -R [owner] [(str dst "/" (fs/file-name c))])))
-     (println "merged" src "->" dst))))
