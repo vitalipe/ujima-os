@@ -113,19 +113,20 @@
       (let [{:keys [a b logs storage control]} (device->partitions-by-name device)]
         (with-mounted-vfat [ctl-mnt control]
           (let [meta-a (pack/install-record (:root a))
-                meta-b (pack/install-record (:root b))]
+                meta-b (pack/install-record (:root b))
+                ;; no autoboot.txt yet (an empty layout) reads as no boot slot
+                {boot-idx :boot try-boot-idx :try-boot} (autoboot/autoboot ctl-mnt)]
 
-            (when-let [{boot-idx :boot try-boot-idx :try-boot} (autoboot/autoboot ctl-mnt)]
-              {:device  device
-               :type    :ab
-               :storage storage
-               :logs    logs
-               :system-disk-id (read-system-disk-id ctl-mnt)
-               :slots   {:a (assoc a :ujima-os meta-a)
-                         :b (assoc b :ujima-os meta-b)}
+            {:device  device
+             :type    :ab
+             :storage storage
+             :logs    logs
+             :system-disk-id (read-system-disk-id ctl-mnt)
+             :slots   {:a (assoc a :ujima-os meta-a)
+                       :b (assoc b :ujima-os meta-b)}
 
-               :boot-slot     (idx->slot boot-idx)
-               :try-boot-slot (idx->slot try-boot-idx)}))))))
+             :boot-slot     (idx->slot boot-idx)
+             :try-boot-slot (idx->slot try-boot-idx)})))))
 
 
   ;; the disk is the oracle: kernel nodes outlive a `wipefs -a`, and unpartitioned
