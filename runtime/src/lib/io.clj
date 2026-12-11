@@ -62,12 +62,6 @@
     (slurp-text path)))
 
 
-(defn probe-file! [root file-pattern]
-  (let [[first-matching] (fs/glob root file-pattern)]
-    (when first-matching
-      (str first-matching))))
-
-
 (defn file->number [path]
   (when (fs/exists? path)
     (-> path str slurp str/trim parse-long)))
