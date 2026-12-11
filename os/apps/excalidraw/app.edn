@@ -2,4 +2,5 @@
 ;; Excalidraw's public servers (no offline) — a ujima fork will self-host the LAN relay.
 {:kind :web-app :label "Excalidraw" :category :create
  :description "A whiteboard for sketches and diagrams."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :entry "index.html" :port 8090}

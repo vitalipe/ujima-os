@@ -3,5 +3,6 @@
 ;; windowed, it tiles in the band with the top bar's ✕ to close it.
 {:kind :exec :label "Stellarium" :category :explore
  :description "The night sky above you, on any date."
+ :previews ["preview-1.jpg" "preview-2.jpg" "preview-3.jpg"]
  :exec ["stellarium" "--full-screen" "no"]
  :window {:class "stellarium"}}  ; xprop-verified

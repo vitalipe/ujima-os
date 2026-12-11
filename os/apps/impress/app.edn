@@ -1,4 +1,5 @@
 {:kind :exec :label "Impress" :category :office
  :description "Slides and presentations."
+ :previews ["preview-1.jpg" "preview-2.jpg" "preview-3.jpg"]
  :exec ["libreoffice" "-env:UserInstallation=file:///home/ujima/.config/ujima-lo-impress" "--impress"]
  :window {:class "libreoffice-impress"}}  ; xprop-verified

@@ -1,5 +1,6 @@
 ;; Qt app → dark via qt6-gtk-platformtheme + the session's QT_QPA_PLATFORMTHEME
 {:kind :exec :label "Marble" :category :explore
  :description "Spin a globe and explore maps of the Earth."
+ :previews ["preview-1.jpg" "preview-2.jpg" "preview-3.jpg"]
  :exec ["marble-qt"]
  :window {:class "Marble Virtual Globe"}}  ; res_class xprop-verified

@@ -1,4 +1,5 @@
 {:kind :exec :label "XaoS" :category :explore
  :description "Zoom into fractals, endlessly."
+ :previews ["preview-1.jpg" "preview-2.jpg" "preview-3.jpg"]
  :exec ["xaos"]
  :window {:class "XaoS"}}  ; res_class xprop-verified

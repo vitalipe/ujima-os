@@ -1,4 +1,5 @@
 {:kind :exec :label "GIMP" :category :create
  :description "Edit photos and images."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["python3" "app/run.py"]   ; UjimaOS launcher: first-run sessionrc seed (app/run.py)
  :window {:class "Gimp"}}  ; xprop-verified (res_class)

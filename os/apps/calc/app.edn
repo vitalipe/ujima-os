@@ -1,4 +1,5 @@
 {:kind :exec :label "Calc" :category :office
  :description "Spreadsheets: tables, sums and charts."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["libreoffice" "-env:UserInstallation=file:///home/ujima/.config/ujima-lo-calc" "--calc"]
  :window {:class "libreoffice-calc"}}  ; xprop-verified

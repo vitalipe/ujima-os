@@ -1,5 +1,6 @@
 {:kind :exec :label "TurboWarp" :category :code
  :description "Build with Scratch blocks, offline."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["env" "TW_DISABLE_UPDATE_CHECKER=1"
         "./turbowarp-desktop" "--no-sandbox"]   ; cwd = this app dir, any root
  :window {:class "turbowarp-desktop"}}  ; StartupWMClass (package.json)

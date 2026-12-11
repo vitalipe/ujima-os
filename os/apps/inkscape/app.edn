@@ -1,4 +1,5 @@
 {:kind :exec :label "Inkscape" :category :create
  :description "Draw vector art, logos and posters."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["inkscape"]
  :window {:class "Inkscape"}}  ; xprop-verified (res_class)

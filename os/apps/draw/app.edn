@@ -2,5 +2,6 @@
 ;; close-and-reopen silently does nothing.
 {:kind :exec :label "Draw" :category :create
  :description "Paint with big brushes, stamps and magic effects."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["tuxpaint" "--nolockfile"]
  :window {:class "TuxPaint.TuxPaint"}}

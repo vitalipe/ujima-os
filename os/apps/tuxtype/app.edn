@@ -1,4 +1,5 @@
 {:kind :exec :label "TuxTyping" :category :learn
  :description "Practise typing by catching falling letters."
+ :previews ["preview-1.jpg" "preview-2.jpg"]
  :exec ["tuxtype"]   ; /usr/games rides the session PATH (ujima.service)
  :window {:class "tuxtype"}}  ; xprop-verified
