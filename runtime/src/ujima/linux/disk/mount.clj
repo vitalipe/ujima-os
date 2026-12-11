@@ -71,12 +71,12 @@
                                       {:mount-point (str mnt)})))))
 
 
-(defn with-mounted* [fs-type device f]
+(defn with-mounted* [fs-type device opts f]
   ;; we don't use fs/with-temp-dir here because if we fail to unmount
   ;; we don't want to delete the entire tree
   (let [mnt (fs/create-temp-dir {:dir "/tmp" :prefix "ujima-tmp-mnt-"})]
     (try
-      (mount! fs-type device mnt)
+      (mount! fs-type device mnt opts)
       (f mnt)
 
       (finally
@@ -91,7 +91,7 @@
 
 (defmacro with-mounted
   [[mnt-sym fs-type device] & body]
-  `(with-mounted* ~fs-type ~device
+  `(with-mounted* ~fs-type ~device nil
      (fn [~mnt-sym]
        ~@body)))
 
@@ -100,6 +100,14 @@
   [[mnt-sym device] & body]
   `(with-mounted [~mnt-sym "ext4" ~device]
      ~@body))
+
+
+(defmacro with-mounted-ext4-ro
+  "Writes nothing to DEVICE: `ro` alone would still replay a dirty journal."
+  [[mnt-sym device] & body]
+  `(with-mounted* "ext4" ~device ["ro" "noload"]
+     (fn [~mnt-sym]
+       ~@body)))
 
 
 (defmacro with-mounted-vfat

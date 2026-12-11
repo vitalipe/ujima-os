@@ -22,6 +22,7 @@
    ujima.linux.disk.loop/with-loopback-device  hooks.binding/bind-first
    ujima.linux.disk.mount/with-mounted         hooks.binding/bind-first
    ujima.linux.disk.mount/with-mounted-ext4    hooks.binding/bind-first
+   ujima.linux.disk.mount/with-mounted-ext4-ro hooks.binding/bind-first
    ujima.linux.disk.mount/with-mounted-vfat    hooks.binding/bind-first
    ujima.upgrade/with-slot-chroot              hooks.binding/bind-first}}
 

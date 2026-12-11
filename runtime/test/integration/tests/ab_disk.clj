@@ -252,6 +252,23 @@
                  (:try-boot-slot info))))
 
 
+(defn superblock [partition]
+  (with-open [f (java.io.RandomAccessFile. (str partition) "r")]
+    (let [buf (byte-array 1024)]
+      (.seek f 1024)
+      (.readFully f buf)
+      (hash (vec buf)))))
+
+
+(defn test-info-writes-nothing! [disk*]
+  (let [info   (require-disk-info! disk*)
+        roots  (mapv #(get-in info [:slots % :root]) [:a :b])
+        before (mapv superblock roots)]
+    (require-disk-info! disk*)
+    (assert= "Reading the disk info should not write to a slot root"
+             before (mapv superblock roots))))
+
+
 (defn run-tests! [tests]
   (reduce
     (fn [_ [name f]]
@@ -303,4 +320,7 @@
             #(test-try-boot-slot! disk* :b :a)]
 
            ["9. clear try-boot slot"
-            #(test-clear-try-boot-slot! disk* :b)]])))))
+            #(test-clear-try-boot-slot! disk* :b)]
+
+           ["10. reading the disk info writes nothing to the slot roots"
+            #(test-info-writes-nothing! disk*)]])))))

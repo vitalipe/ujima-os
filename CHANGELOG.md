@@ -8,6 +8,11 @@ version truth; branch names and build labels may disagree.
 
 ## [Unreleased]
 
+### Fixed
+
+- Reading what each slot holds no longer writes to the slots. An open "New version" or Update
+  page did that once a minute, and could break an update installed from outside the Console.
+
 ## [0.6.1] - 2026-12-03
 
 The pack, the file an update is installed from, changes format, and an install now checks

@@ -11,7 +11,7 @@
             [ujima.linux.sudo       :refer [sudo$ sudo$! with-sudo]]
             [ujima.linux.disk        :refer [block-device? require-block-device!
                                              device->partitions partition->info]]
-            [ujima.linux.disk.mount  :refer [with-mounted-ext4]]))
+            [ujima.linux.disk.mount  :refer [with-mounted-ext4 with-mounted-ext4-ro]]))
 
 
 (defn- gb [bytes] (format "%.1f" (/ bytes 1e9)))
@@ -165,7 +165,7 @@
 
 (defn install-record [root-device]
   (try
-    (with-mounted-ext4 [mnt root-device]
+    (with-mounted-ext4-ro [mnt root-device]
       (when (fs/exists? (fs/path mnt install-record-path))
         (slurp-edn (fs/path mnt install-record-path) {})))
     (catch Exception _ nil)))
@@ -326,7 +326,7 @@
     (require-block-device! src-device)
 
     (let [[boot-src root-src] (device->partitions src-device)
-          image-edn (with-mounted-ext4 [mnt root-src]
+          image-edn (with-mounted-ext4-ro [mnt root-src]
                       (slurp-edn (fs/path mnt "ujima/image.edn")))]
 
       (when-not image-edn
