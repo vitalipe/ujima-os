@@ -43,7 +43,7 @@
              :http    status
              :answer  (try (edn/read-string body) (catch Exception _ nil))}
             {:verdict :unverified}))
-      (catch Exception _ {:verdict :noreply})))))
+        (catch Exception _ {:verdict :noreply})))))
 
 
 (defn- call

@@ -77,9 +77,9 @@
           before (find-first (partial same-folder? place path) own)
           others (into [] (remove (partial same-folder? place path)) own)
           share  {:place  place
-                 :path   path
-                 :name   (or wanted-name (:name before) (last (str/split path #"/")))
-                 :access (or access (:access before) :ro)}]
+                  :path   path
+                  :name   (or wanted-name (:name before) (last (str/split path #"/")))
+                  :access (or access (:access before) :ro)}]
       (valid! share)
       (when (some #(= (schema/name-key (:name share)) (schema/name-key (:name %))) others)
         (throw (ex-info "a share by that name exists" {:error :shares/name-taken :name (:name share)})))

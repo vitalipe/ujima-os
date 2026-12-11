@@ -182,7 +182,7 @@
                              :settings {:total-mb 973  :free-mb 906}})
 
      "places"   (constantly [{:id [:local "storage"] :kind :local :name "This Computer" :state :ready
-                             :mount "/ujima/storage" :storage "/ujima/storage/files" :tokens []}])
+                              :mount "/ujima/storage" :storage "/ujima/storage/files" :tokens []}])
      "shares"   (constantly [])
 
      "desktop/locked"  #(boolean (:locked (m)))

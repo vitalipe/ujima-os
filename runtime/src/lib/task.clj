@@ -169,7 +169,7 @@
      event)))
 
 
- (defn run!!
+(defn run!!
   "Claims and runs a cold task on the current thread.
 
    Claims `:started` atomically. If the stored code returns normally, records

@@ -79,16 +79,16 @@
         ram         (ram-mib)
         unit        (str prefix (name id) "-" (System/currentTimeMillis) ".scope")
         p           (apply shell/sh (merge {:out :inherit :err :inherit :dir dir} (dissoc opts :privileged?))
-           :systemd-run :--user :--scope :--collect (str "--unit=" unit)
-           "--property=TimeoutStopSec=3"
-           "--property=OOMPolicy=kill"
-           (str "--property=MemoryMax=" (quot ram 2) "M")
-           (str "--property=MemorySwapMax=" (quot ram 4) "M")
-           "--expand-environment=no"
-           "--" :choom :-n app-oom-score "--"
-           (if privileged?
-             (into [] exec)
-             (into [:setpriv :--no-new-privs] exec)))]
+                           :systemd-run :--user :--scope :--collect (str "--unit=" unit)
+                           "--property=TimeoutStopSec=3"
+                           "--property=OOMPolicy=kill"
+                           (str "--property=MemoryMax=" (quot ram 2) "M")
+                           (str "--property=MemorySwapMax=" (quot ram 4) "M")
+                           "--expand-environment=no"
+                           "--" :choom :-n app-oom-score "--"
+                           (if privileged?
+                             (into [] exec)
+                             (into [:setpriv :--no-new-privs] exec)))]
     (when-let [pid (pid-of p)] (swap! spawned* assoc pid unit))
     p))
 

@@ -82,9 +82,9 @@
   (routes/queries
     {:base  "api/query/machine"
      :nodes {"audio"            (fn [] (swap! ran conj :audio)
-                                        {:volume 40 :muted false :output :usb})
+                                       {:volume 40 :muted false :output :usb})
              "device"           (fn [] (swap! ran conj :device)
-                                        {:serial nil :model "Pi 500"})
+                                       {:serial nil :model "Pi 500"})
              "apps"             (fn [] (swap! ran conj :apps) [{:id :gimp}])
              "system/name"      (fn [] (swap! ran conj :name) "ujima")
              "system/clock-ms"  (fn [] (swap! ran conj :clock-ms) 1786500000000)}}))
