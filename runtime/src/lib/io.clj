@@ -26,15 +26,14 @@
    (slurp-edn path nil))
 
   ([path default]
-   (try
-     (if-let [txt (slurp-text path nil)]            
-       (try 
-        (edn/read-string txt) 
-        (catch Exception _ default))
+   (if-let [txt (slurp-text path nil)]            
+     (try 
+      (edn/read-string txt) 
+      (catch Exception _ default))
 
-       ;; else 
-       default))))
-     
+     ;; else 
+     default)))
+   
 
 (defn spit-edn! [path content]
   (spit (str path)
@@ -44,24 +43,23 @@
 (defn spit-file-atomic!
   "Writes text atomically. Returns the written content. Throws on error"
   [path text]
-  (try
-    (let [file (fs/path path)
-          dir  (fs/parent file)
-          tmp  (fs/path dir (str "." (fs/file-name file) ".tmp"))]
+  (let [file (fs/path path)
+        dir  (fs/parent file)
+        tmp  (fs/path dir (str "." (fs/file-name file) ".tmp"))]
 
-      (fs/create-dirs dir)
-      ;; fsync BEFORE the rename: the move orders the name swap, only a sync
-      ;; orders the data under it — without it a power cut can swap in an empty file
-      (with-open [out (java.nio.channels.FileChannel/open
-                        tmp (into-array java.nio.file.StandardOpenOption
-                                        [java.nio.file.StandardOpenOption/WRITE
-                                         java.nio.file.StandardOpenOption/CREATE
-                                         java.nio.file.StandardOpenOption/TRUNCATE_EXISTING]))]
-        (.write out (java.nio.ByteBuffer/wrap (.getBytes (str text) "UTF-8")))
-        (.force out true))
-      (fs/move tmp file {:replace-existing true :atomic-move true})
+    (fs/create-dirs dir)
+    ;; fsync BEFORE the rename: the move orders the name swap, only a sync
+    ;; orders the data under it — without it a power cut can swap in an empty file
+    (with-open [out (java.nio.channels.FileChannel/open
+                      tmp (into-array java.nio.file.StandardOpenOption
+                                      [java.nio.file.StandardOpenOption/WRITE
+                                       java.nio.file.StandardOpenOption/CREATE
+                                       java.nio.file.StandardOpenOption/TRUNCATE_EXISTING]))]
+      (.write out (java.nio.ByteBuffer/wrap (.getBytes (str text) "UTF-8")))
+      (.force out true))
+    (fs/move tmp file {:replace-existing true :atomic-move true})
 
-      (slurp-text path))))
+    (slurp-text path)))
 
 
 (defn probe-file! [root file-pattern]
