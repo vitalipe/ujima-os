@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Window
 import "."
 
-// UjimaOS launcher (design turns 47a + 54b): the identity line and the hint under it, which give way
-// to the header screen while the pointer is on an app, and the category grid. JUST the launcher — the
-// top bar and dock are their own windows, this one fills the band i3 keeps between them. The grid is
-// built ONCE from the catalog; the identity line and the open-state come live from ujimad's streams;
-// the header follows the pointer (Hover.app), over the launcher and the dock alike.
+// UjimaOS launcher (design turns 47a + 54b): the identity line and the hint under it, which name the
+// app under the pointer instead, the screen that shows its pictures once the pointer rests on it,
+// and the category grid. JUST the launcher — the top bar and dock are their own windows, this one fills
+// the band i3 keeps between them. The grid is built ONCE from the catalog; the identity line and the
+// open-state come live from ujimad's streams; the header follows the pointer (Hover.app) over the
+// launcher's own tiles.
 Window {
     id: win
     visible: true
@@ -52,45 +53,74 @@ Window {
             .map(c => Object.assign({}, c, { apps: desktop.catalog.filter(a => a.category === c.key) }))
             .filter(c => c.apps.length > 0)
 
-        // the app under the pointer, held through the gap between two tiles so the header does
-        // not flicker, and kept while the screen fades out
-        property var last: null
+        // the app under the pointer names the header at once (`over`, held through the gap between
+        // two tiles); its pictures come where the description is once the pointer has rested on
+        // it (`settled`), and the description tucks up small under the name. It stays there
+        // (`tucked`) until the pointer leaves the tiles, so it moves once, not at every app.
+        property var over: null
         property bool hovering: false
+        property bool settled: false
+        readonly property var overRgb: Theme.categoryRgb[over ? over.category : ""] || Theme.categoryRgb.system
         Connections {
             target: Hover
             function onAppChanged() {
-                if (!Hover.app) { leave.restart(); return }
-                leave.stop(); home.last = Hover.app; home.hovering = true
+                const app = Hover.app
+                if (!app) { rest.stop(); leave.restart(); return }
+                leave.stop()
+                if (!home.over || home.over.id !== app.id) home.settled = false
+                home.over = app; home.hovering = true
+                if (!home.settled) rest.restart()
             }
         }
-        Timer { id: leave; interval: 140; onTriggered: home.hovering = false }
+        Timer { id: rest; interval: 800; onTriggered: home.settled = true }
+        Timer { id: leave; interval: 250; onTriggered: { home.hovering = false; home.settled = false } }
 
-        // 0 at rest, 1 with an app under the pointer: the header's two states and the way between
-        property real t: hovering ? 1 : 0
-        Behavior on t { NumberAnimation { duration: 320; easing.type: Easing.InOutCubic } }
-        function between(a, b) { return a + (b - a) * t }
-        property real grow: hovering ? 1 : 0      // the screen's own clock: it eases out
-        Behavior on grow { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+        property real named: 0                      // the words: quick in, eased out
+        onHoveringChanged: {
+            naming.stop(); naming.to = hovering ? 1 : 0; naming.duration = hovering ? 140 : 320
+            naming.easing.type = hovering ? Easing.Linear : Easing.InOutSine; naming.start()
+        }
+        NumberAnimation { id: naming; target: home; property: "named" }
+        property real show: 0                       // the screen: slow in, quick out at another app
+        readonly property bool screened: settled && stage.fits
+        onScreenedChanged: {
+            showing.stop(); showing.to = screened ? 1 : 0
+            showing.duration = screened ? 520 : hovering ? 180 : 320      // out with the words on a leave
+            showing.start()
+            if (screened) tucked = true
+        }
+        NumberAnimation { id: showing; target: home; property: "show"; easing.type: Easing.InOutSine }
+        property bool tucked: false
+        property real tuck: 0
+        onTuckedChanged: if (tucked) tucking.restart()
+        onNamedChanged: if (named === 0) { tucking.stop(); tucked = false; tuck = 0 }
+        NumberAnimation { id: tucking; target: home; property: "tuck"; to: 1; duration: 320; easing.type: Easing.OutCubic }
 
         // identity: the machine's display name from the settings plane, its serial tail beside it
-        // (absent off-Pi — the field just stays empty). With an app under the pointer it glides
-        // aside and shrinks to the small label above the app's name.
+        // (absent off-Pi — the field just stays empty); the app's name takes its place
         FontMetrics { id: big; font.family: Theme.font; font.weight: Font.Bold; font.pixelSize: home.small ? 38 : 44 }
         Row {
             id: ident
             readonly property real restY: win.height <= 600 ? 14 : 22
-            x: home.between((home.width - width) / 2, stage.x + stage.labelX)
-            y: home.between(restY, stage.y + stage.labelY)
-            spacing: home.between(13, 8)
-            Image { source: "monitor-dot.svg"; width: home.between(30, stage.labelSize + 1); height: width; sourceSize: Qt.size(30, 30)
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: restY
+            spacing: 13
+            opacity: 1 - home.named
+            Image { source: "monitor-dot.svg"; width: 30; height: 30; sourceSize: Qt.size(30, 30)
                     anchors.verticalCenter: parent.verticalCenter }
             Text { id: machine; text: desktop.name !== "" ? desktop.name : "—"; color: Theme.text
-                   font.pixelSize: Math.round(home.between(big.font.pixelSize, stage.labelSize))
-                   font.weight: home.t > .5 ? Font.DemiBold : Font.Bold
-                   font.letterSpacing: home.between(-.6, 0); font.family: Theme.font }
+                   font.pixelSize: big.font.pixelSize; font.weight: Font.Bold
+                   font.letterSpacing: -.6; font.family: Theme.font }
             Text { text: desktop.serialTail; color: Theme.dim; anchors.baseline: machine.baseline
-                   opacity: Math.max(0, 1 - home.t / .4)      // gone early on the way out, back late on the way home
                    font.pixelSize: 15; font.weight: Font.DemiBold; font.letterSpacing: .5; font.family: Theme.font }
+        }
+        Text {
+            anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: ident.verticalCenter }
+            width: Math.min(implicitWidth, home.width - 80); elide: Text.ElideRight
+            text: home.over ? home.over.label : ""
+            color: Theme.tint(home.overRgb, 1)
+            opacity: home.named
+            font.pixelSize: big.font.pixelSize; font.weight: Font.Bold; font.letterSpacing: -.6; font.family: Theme.font
         }
 
         Item {
@@ -102,21 +132,34 @@ Window {
                 anchors.centerIn: parent
                 text: "Pick an app to begin"; color: Theme.faint
                 font.pixelSize: home.small ? 16 : 18; font.family: Theme.font
-                opacity: Math.max(0, 1 - home.t / .5)
+                opacity: Math.max(0, 1 - home.named / .35)      // back last: the screen fades out where it sits
+            }
+            Text {
+                readonly property real low: (band.height - height) / 2
+                readonly property real high: (ident.y + ident.height + stage.y) / 2 - band.y - height / 2
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round(low + (high - low) * home.tuck)
+                scale: 1 - .2 * home.tuck
+                width: Math.min(implicitWidth, parent.width - 80); elide: Text.ElideRight
+                text: home.over && home.over.description ? home.over.description : ""
+                color: Theme.dim
+                font.pixelSize: home.small ? 16 : 20; font.family: Theme.font
+                opacity: home.named
             }
         }
 
+        // the screen, where the description was, as large as the room above the grid allows; a
+        // display without the room keeps the description where it is
         Preview {
             id: stage
-            anchors { top: parent.top; topMargin: 8; horizontalCenter: parent.horizontalCenter }
-            width: Math.min(860, win.width - 80)
-            small: home.small
-            // as large as the room above the grid allows
-            screenHeight: home.small ? 108 : Math.max(150, Math.min(225, gridBox.y + grid.y - y - 20))
-            app: home.last
-            live: home.hovering
-            t: home.t
-            grow: home.grow
+            readonly property bool fits: height >= 90
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: band.y + 8
+            height: Math.max(0, Math.min(150, Math.round(gridBox.y + grid.y - y - 24)))
+            visible: fits
+            app: home.over
+            live: home.settled && fits
+            show: home.show
         }
 
         // the category grid, centred in the free space under the band
