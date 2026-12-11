@@ -82,7 +82,7 @@ Window {
         }
         NumberAnimation { id: naming; target: home; property: "named" }
         property real show: 0                       // the screen: slow in, quick out at another app
-        readonly property bool screened: settled && stage.fits
+        readonly property bool screened: settled && stage.fits && stage.pictured
         onScreenedChanged: {
             showing.stop(); showing.to = screened ? 1 : 0
             showing.duration = screened ? 520 : hovering ? 180 : 320      // out with the words on a leave
@@ -92,9 +92,9 @@ Window {
         NumberAnimation { id: showing; target: home; property: "show"; easing.type: Easing.InOutSine }
         property bool tucked: false
         property real tuck: 0
-        onTuckedChanged: if (tucked) tucking.restart()
-        onNamedChanged: if (named === 0) { tucking.stop(); tucked = false; tuck = 0 }
-        NumberAnimation { id: tucking; target: home; property: "tuck"; to: 1; duration: 320; easing.type: Easing.OutCubic }
+        onTuckedChanged: { tucking.to = tucked ? 1 : 0; tucking.restart() }
+        onNamedChanged: if (named === 0) { tucked = false; tucking.stop(); tuck = 0 }
+        NumberAnimation { id: tucking; target: home; property: "tuck"; duration: 320; easing.type: Easing.OutCubic }
 
         // identity: the machine's display name from the settings plane, its serial tail beside it
         // (absent off-Pi — the field just stays empty); the app's name takes its place
@@ -149,7 +149,7 @@ Window {
         }
 
         // the screen, where the description was, as large as the room above the grid allows; a
-        // display without the room keeps the description where it is
+        // display without the room, or an app without pictures, keeps the description where it is
         Preview {
             id: stage
             readonly property bool fits: height >= 90
@@ -158,8 +158,9 @@ Window {
             height: Math.max(0, Math.min(150, Math.round(gridBox.y + grid.y - y - 24)))
             visible: fits
             app: home.over
-            live: home.settled && fits
+            live: home.screened
             show: home.show
+            onPicturedChanged: if (!pictured) home.tucked = false
         }
 
         // the category grid, centred in the free space under the band

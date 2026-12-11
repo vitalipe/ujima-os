@@ -11,7 +11,7 @@ version truth; branch names and build labels may disagree.
 ### Changed
 
 - The launcher names the app under the pointer in place of the machine name, and once the
-  pointer rests on it shows up to three pictures of it in turn (its icon when it has none).
+  pointer rests on it shows up to three pictures of it in turn.
   An app declares the pictures in app.edn as `:previews`, a list of picture files in its dir.
   A dock tile under the pointer no longer changes the launcher's header.
 
