@@ -1,4 +1,4 @@
-;; Teaches clj-kondo (and clojure-lsp, which runs it) the macros of this repo.
+;; Teaches clj-kondo the macros of this repo.
 {;; a (comment ...) block is example code: not linted
  :skip-comments true
 
@@ -29,12 +29,7 @@
  :config-in-ns {ujima.device.ab {:linters {:missing-protocol-method {:level :off}}}}
 
  :linters
- {;; the language server's own rule does not follow :exclude-files
-  ;; an image script's run! is called by name, by the build
-  :clojure-lsp/unused-public-var {:exclude #{tools.repl}
-                                  :exclude-regex #{"pipeline\\.[a-z]+\\.script/run!"}}
-
-  ;; the catch-all of a cond may be any keyword that says what it is, not only :else
+ {;; the catch-all of a cond may be any keyword that says what it is, not only :else
   :cond-else {:level :off}
 
   :unresolved-symbol
