@@ -1,0 +1,47 @@
+;; `bb kondo <verb>`: clj-kondo as a pod, pinned here; the rules live in .clj-kondo/.
+{:pods {clj-kondo/clj-kondo {:version "2026.12.07"}}
+
+ :tasks
+ {:requires ([pod.borkdude.clj-kondo :as kondo]
+             [babashka.fs :as fs]
+             [clojure.string :as str])
+
+  :init (def code ["runtime/src" "tools/src" "os" "desktop/console/src"])
+
+  ;; once per clone: what the libraries define, so a misspelt call into one is caught
+  -deps
+  {:task (when-not (fs/exists? ".clj-kondo/.cache")
+           (let [classpath (:out (shell {:out :string} "bb" "print-deps" "--format" "classpath"))]
+             (kondo/run! {:lint         [(str/trim classpath)]
+                          :dependencies true
+                          :parallel     true
+                          :copy-configs true})))}
+
+  lint
+  {:doc "Lint the code; exit 0 only when clean"
+   :depends [-deps]
+   :task (let [result (kondo/run! {:lint code})
+               {:keys [error warning]} (:summary result)]
+           (kondo/print! result)
+           (System/exit (cond (pos? error)   3
+                              (pos? warning) 2
+                              :clean         0)))}
+
+  refs
+  {:doc "Where a var is used, as file:line and the calling function: refs <ns/name>"
+   :task (let [target (some-> (first *command-line-args*) symbol)]
+           (when-not (some-> target namespace)
+             (println "Usage: bb kondo refs <ns/name>")
+             (System/exit 1))
+           (let [to    (symbol (namespace target))
+                 nm    (symbol (name target))
+                 {:keys [var-definitions var-usages]}
+                 (:analysis (kondo/run! {:lint code :config [{:analysis true}]}))
+                 uses  (filter (fn [u] (and (= to (:to u)) (= nm (:name u)))) var-usages)]
+             (when-not (some (fn [d] (and (= to (:ns d)) (= nm (:name d)))) var-definitions)
+               (println "no such var:" (str target))
+               (System/exit 1))
+             (when (empty? uses)
+               (println "no usages of" (str target)))
+             (doseq [{:keys [filename row from-var]} (sort-by (juxt :filename :row) uses)]
+               (println (str filename ":" row) (or from-var "(top level)")))))}}}

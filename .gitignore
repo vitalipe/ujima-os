@@ -12,3 +12,6 @@ os/pipeline/dev/kit/wifi.*
 # built in the image chroot or on a Pi, not vendored (desktop/{files,shell}/CMakeLists.txt)
 desktop/files/bin/
 desktop/shell/bin/
+
+# what the libraries define, as clj-kondo cached it; `bb lint` rebuilds it
+.clj-kondo/.cache/

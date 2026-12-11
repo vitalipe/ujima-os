@@ -67,6 +67,12 @@
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "pin" *command-line-args*)}
 
+  kondo
+  {:doc "clj-kondo over the code: lint | refs <ns/name>; the rules live in .clj-kondo/"
+   :task (let [[verb & more] *command-line-args*]
+           (apply shell "bb" "--config" "bb.kondo.edn"
+                  (if (#{"lint" "refs"} verb) (cons verb more) ["tasks"])))}
+
   test:unit
   {:doc "Run unit tests"
    :task (shell "bb" "--config" "bb.test.edn" "-m" "runner")}

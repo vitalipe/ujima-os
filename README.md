@@ -84,6 +84,8 @@ bb loopback list
 bb pin <schema|deps|initramfs>                        pull world-truth into the repo as a committed pin
 
 bb repl                                               dev REPL
+bb kondo lint                                         clj-kondo over the code; rules in .clj-kondo/
+bb kondo refs <ns/name>                               where a var is used: file:line and the calling function
 bb test:unit                                          unit tests
 bb test:integration <test|all>                        integration suite (loopback, needs root)
 ```
