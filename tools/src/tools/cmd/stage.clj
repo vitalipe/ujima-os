@@ -152,9 +152,6 @@
     {:out out}))
 
 
-(defn rpi! [opts] (stage! "rpi" opts))
-
-
 (defn- stage-target! [{:keys [target] :as opts}]
   (stage! target opts))
 
