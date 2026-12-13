@@ -1,0 +1,58 @@
+#!/bin/sh
+# apt-get during an image build: lists and package files come from the package snapshot.
+real=/usr/lib/ujima-apt/apt-get
+closed=/etc/apt/apt.conf.d/00ujima-snapshot
+
+verb=
+skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in
+    -o|-c|-t) skip=1 ;;
+    -*) ;;
+    *) verb=$a; break ;;
+  esac
+done
+
+case "$verb" in
+  update|clean|autoclean|distclean)
+    echo "apt-get $verb: refused during an image build: lists and package files come from the package snapshot" >&2
+    exit 100 ;;
+esac
+
+if [ "$verb" != install ] || [ ! -e "$closed" ]; then
+  exec "$real" "$@"
+fi
+
+# the files this install would still have to download (a .deb named by path is not one)
+to_download() {
+  "$real" -o APT::Get::Download=true -qq --print-uris "$@" 2>/dev/null |
+    awk 'NF && $1 !~ /^.file:/ {print "  " $2}'
+}
+
+report() {
+  [ -n "$1" ] || return 0
+  echo "apt-get install: not in the package snapshot:" >&2
+  echo "$1" >&2
+  echo "extend the snapshot with: bb stage <target> apt build" >&2
+}
+
+by_path=
+for a in "$@"; do
+  case "$a" in /*.deb|./*.deb) by_path=1 ;; esac
+done
+
+if [ -z "$by_path" ]; then
+  "$real" "$@"
+  rc=$?
+  [ $rc -eq 0 ] || report "$(to_download "$@")"
+  exit $rc
+fi
+
+# apt cannot install a .deb by path with downloading off: check first, then let it through
+missing=$(to_download "$@")
+if [ -n "$missing" ]; then
+  report "$missing"
+  exit 100
+fi
+exec "$real" -o APT::Get::Download=true "$@"

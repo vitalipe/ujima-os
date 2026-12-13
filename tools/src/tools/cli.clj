@@ -98,12 +98,11 @@
     tree))
 
 
-;; bare-noun sugar: `bb pack <src> <out>` / `bb stage <target>` — a first argument that
-;; is not a known subcommand dispatches to the noun's make-verb. Subcommand sets are
-;; explicit; anything else is treated as the default verb's first positional.
+;; bare-noun sugar: `bb pack <src> <out>` — a first argument that is not a known subcommand
+;; dispatches to the noun's default verb. Subcommand sets are explicit; anything else is
+;; treated as the default verb's first positional.
 (def ^:private default-verbs
   {"pack"  {:verb "make" :subs #{"make" "validate" "split" "meta"}}
-   "stage" {:verb "run"  :subs #{"run"}}
 })
 
 (defn- with-default-verb [[noun sub :as args]]
@@ -114,6 +113,13 @@
       args)))
 
 
+;; `bb stage <target>` alone is that target's `all`: the snapshot, then the image
+(defn- with-stage-all [[noun target & more :as args]]
+  (if (and (= "stage" noun) (contains? stage/targets target) (empty? more))
+    [noun target "all"]
+    args))
+
+
 (defn -main
   [& [noun :as args]]
 
@@ -122,4 +128,4 @@
       (shell/install-remap!))
 
   (cli/dispatch! (wrap-targets (select-keys command-tree [noun]))
-                 (with-default-verb (vec args))))
+                 (-> (vec args) with-default-verb with-stage-all)))

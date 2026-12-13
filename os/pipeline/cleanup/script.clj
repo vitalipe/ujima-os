@@ -8,8 +8,7 @@
 
 (defn run! [_]
   (with-console-out
-    ;; apt caches
-    ($! apt-get clean)
+    ;; apt lists (aptdone already deleted the package files)
     ($! sh -c "rm -rf /var/lib/apt/lists/*")
 
     ;; logs

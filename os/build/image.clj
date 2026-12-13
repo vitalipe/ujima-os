@@ -9,6 +9,7 @@
   (:require
     [babashka.fs      :as fs]
     [babashka.process :as p]
+    [build.packages        :as packages]
     [build.scripts         :as scripts]
     [lib.shell              :refer [$! require-root!]]
     [ujima.linux.disk       :as linux-disk]
@@ -124,16 +125,20 @@
 (defn apply!
   "Run the whole script chain against an existing staged image, stamping
    /ujima/image.edn first. `image` is the caller's platform facts ({:platform :base});
-   --dev bakes the dev rig and skips cleanup; the default is a release image."
-  [{:keys [img dev image]}]
+   --dev bakes the dev rig and skips cleanup; the default is a release image.
+   aptdone ends the chain's apt work; save-packages keeps the package snapshot just before it."
+  [{:keys [img dev image save-packages]}]
   (require-root!)
   (assert (:platform image) "apply! needs :image platform facts ({:platform :base})")
-  (let [scripts (conj content-scripts (if dev "dev" "cleanup"))]
+  (assert (or dev (not save-packages)) "only a dev image holds every package a snapshot needs")
+  (let [scripts (into content-scripts (if dev ["dev" "aptdone"] ["aptdone" "cleanup"]))]
     (doseq [s scripts]                                  ; whole chain up front, so a typo or a
       (scripts/require-script! s))                       ; missing script never runs half of it
     (println (str "== image.edn -> " img))
     (stamp-image-facts! img (assoc image :dev (boolean dev)))
     (doseq [s scripts]
+      (when (and save-packages (= s "aptdone"))
+        (packages/save! (:platform image) img))
       (println (str "== os script " s " -> " img))
       (script! {:img img :script s}))
     {:img (str img) :scripts scripts}))

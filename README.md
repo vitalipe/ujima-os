@@ -38,7 +38,11 @@ The split is by type of work — product source, system definition, host tooling
 bb build rpi pack [<out.pack>] [--dev]                          build the artifact: stage -> os apply -> pack
 bb build rpi disk <img|blockdev> [settings.edn] [--dev] [--wipe] the same, then provision: layout -> slot A -> seed -> activate
 
-bb stage <target>                                     stage an OS image from the pinned base (vendor-cached)
+bb stage rpi                                          both: the package snapshot (pulled when needed), then the image
+bb stage rpi image                                    stage an OS image: the pinned base + the package snapshot
+bb stage rpi apt pull                                 get the package snapshot of the nearest `rpi-os-apt-*` tag behind this checkout
+bb stage rpi apt publish                              put the snapshot made here on GitHub, on a new `rpi-os-apt-<n>` tag at this commit (which must be pushed)
+bb stage rpi apt build [--fresh]                      extend the snapshot with what the scripts now install (a whole dev build); --fresh: a new one from today's archives
 
 bb os apply <img> [--dev]                             run the whole script chain into a staged image
 bb os script <img> <name>                             run pipeline script <name> inside the image's chroot
@@ -111,8 +115,19 @@ sudo bb build rpi pack --dev    # dev artifact (`bb dev` and `bb screen` command
 Dev images are wide open by design — ssh with the default `ujima/ujima` login and
 the VNC/input relay baked in. release images ship none of it.
 
-The first build fetches the pinned raspios base once into `out/cache/` and
-bakes the packages into it (the install stage).  **no command ever deletes it** — rebuilding it is a manual `rm out/cache/<name>.img`. Every later build starts from the cache:
+Every build installs its apt packages from the package snapshot,
+`out/cache/rpi/packages-snapshot.tar`: the apt lists and every package file. A snapshot is
+published on a git tag `rpi-os-apt-<n>`, put on the commit that changed the packages; a
+build pulls the one of the nearest such tag behind the checkout. A snapshot made or
+extended on this machine is never replaced by a build; with neither, a build stops. A build
+never reads the apt archives; `bb stage rpi apt build` is the only command that does. It runs
+a dev build that may download: plain, it keeps the snapshot's lists and adds only the files
+the scripts now need beyond it; with `--fresh` it reads new lists, so every package moves.
+
+The first build fetches the pinned raspios base once and bakes the packages into it (the
+install stage), cached in `out/cache/` under a name made of the snapshot's lists and what
+the install stage reads, so a changed recipe makes a new base. **no command ever deletes
+an old one.** Every later build starts from the cache:
 copy → content scripts in the chroot → pack.
 
 Outputs land in `out/` as `ujima-<branch>-<commit>[-dirty][-dev].*`:
@@ -139,7 +154,7 @@ pipeline.
 ### Build an OS image
 
 ```
-sudo bb stage rpi                              # vendor (cached) -> out/ujima-<branch>-<sha>.img
+sudo bb stage rpi                              # snapshot (pulled when needed) + base (cached) -> out/ujima-<branch>-<sha>.img
 sudo bb os apply out/ujima-….img --dev         # the script chain; or one at a time: bb os script <img> base
 ```
 

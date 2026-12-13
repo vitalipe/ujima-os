@@ -1,10 +1,12 @@
 (ns tools.cmd.stage
-  "bb stage <target>: build a staged image from a pinned base OS.
+  "bb stage <target>: the package snapshot this checkout builds with, then a working image.
+   bb stage <target> image: a working image from the pinned vendor image and the package snapshot.
+   bb stage <target> apt pull | build | publish: get that snapshot, extend or remake it, put it
+   on GitHub.
 
-   Vendor base (fetch + `os script install`, cached under out/cache/) -> copy to
-   out/ujima-<branch>-<commit>.img. The vendor is built once; rm it to rebuild
-   (e.g. after editing the install stage or bumping the vendored bb). Fetch lives here because
-   the vendor build is its only caller."
+   Base (fetch + snapshot + `os script install`, cached under out/cache/, named after what
+   it is made of) -> copy to out/ujima-<branch>-<commit>.img. Fetch lives here because the
+   base build is its only caller."
   (:require
     [clojure.java.io :as io]
     [clojure.string :as str]
@@ -15,7 +17,8 @@
     [lib.shell :refer [sh! require-root! $!]]
     [ujima.linux.disk :as linux-disk]
     [ujima.linux.disk.loop :as loopback]
-    [build.image :as image]))
+    [build.image :as image]
+    [build.packages :as packages]))
 
 
 (defn- sha256-of [path]
@@ -84,19 +87,59 @@
     (str "ujima-" branch "-" commit dirty ".img")))
 
 
-(defn- vendor-img [url]
-  (str (fs/path vendor-dir
-                (str/replace (str (fs/file-name url)) #"\.(xz|gz|zip)$" ""))))
+(defn- pinned [target]
+  (or (get targets target)
+      (throw (ex-info (str "Unknown stage target: " target)
+                      {:target target :available (vec (keys targets))}))))
 
 
-(defn- build-vendor!
-  "Fetch the base image and bake `install` (packages + bb) into it, then publish it
-   to the cached vendor path. Built in a temp file and moved into place only on
-   success, so a failed install never leaves a poisoned cache."
-  [url sha256 vendor]
+(defn- sha256-str [s]
+  (let [d (java.security.MessageDigest/getInstance "SHA-256")]
+    (str/join (map #(format "%02x" %) (.digest d (.getBytes s "UTF-8"))))))
+
+
+(defn- install-inputs []
+  (sort (concat ["os/pipeline/install/script.clj" "os/build/deps-pin.edn" "os/build/vendor/bb-aarch64"]
+                (map str (fs/glob "os/apps" "*/install.edn")))))
+
+
+(defn- base-key
+  "What a base is made of: the vendor image, the snapshot's lists and what `install` reads."
+  [target vendor-sha256]
+  (subs (sha256-str (str vendor-sha256 "\n"
+                         (packages/lists-hash (packages/snapshot target)) "\n"
+                         (apply sh! :sha256sum (install-inputs))))
+        0 12))
+
+
+(defn- base-img [target]
+  (let [{:keys [url sha256]} (pinned target)
+        vendor (str/replace (str (fs/file-name url)) #"\.img(\.(xz|gz|zip))?$" "")]
+    (str (fs/path vendor-dir (str vendor "-" (base-key target sha256) ".img")))))
+
+
+(defn- from-snapshot! [target img]
+  (packages/unpack! target img)
+  (image/script! {:img img :script "aptmask"}))
+
+
+(defn- extending-snapshot! [target img]
+  (packages/unpack! target img)
+  (image/script! {:img img :script "aptopen"}))
+
+
+(defn- from-archives! [img]
+  (image/script! {:img img :script "aptfresh"}))
+
+
+(defn- build-base!
+  "Fetch the vendor image, PREPARE! its apt (the snapshot, closed or open, or fresh lists) and bake `install`
+   (packages + bb) into it. Built beside OUT and moved into place only on success, so a
+   failed install never leaves a poisoned cache."
+  [{:keys [url sha256]} out prepare!]
   (require-root!)                       ; chroot install needs root — fail before the download
-  (fs/create-dirs vendor-dir)
-  (let [tmp (str vendor ".building")]
+  (fs/create-dirs (fs/parent out))
+  (let [tmp (str out ".building")]
     (fs/delete-if-exists tmp)
     (lib-cli/run-and-display! (fetch! {:url url :out tmp :sha256 sha256}))
     ;; grow the rootfs BEFORE the install script runs: the app packages (libreoffice, chromium,
@@ -108,8 +151,17 @@
     ;; the slot with margin; the rootfs only uses ~4.4G so there's ample install headroom. A
     ;; fresh decompress needs no e2fsck gate (-f).
     (expand-root! tmp "10G")
+    (prepare! tmp)
     (image/script! {:img tmp :script "install"})
-    (fs/move tmp vendor {:replace-existing true})))
+    (fs/move tmp out {:replace-existing true})))
+
+
+(defn- ensure-base! [target]
+  (let [base (base-img target)]
+    (if (fs/exists? base)
+      (println "base cached ->" base)
+      (build-base! (pinned target) base (partial from-snapshot! target)))
+    base))
 
 
 (defn- expand-root!
@@ -127,41 +179,171 @@
 
 
 (defn stage!
-  "Build a cached vendor base (base OS + packages + bb) and copy it to a working
-   image. The vendor is built once; rm out/cache/<name>.img to rebuild it."
+  "A working image: the cached base copied to out/, with the snapshot unpacked and the mask
+   put in again, so the later scripts find what changed in either since the base was made."
   [target _opts]
-  (let [{:keys [url sha256]} (or (get targets target)
-                                 (throw (ex-info (str "Unknown stage target: " target)
-                                                 {:target target :available (vec (keys targets))})))
-        vendor (vendor-img url)
-        out    (str (fs/path out-dir (stage-img-name)))]
-    (require-root!)
-
-    ;; 1. vendor base (base + install), built once and cached
-    (if (fs/exists? vendor)
-      (println "vendor cached ->" vendor)
-      (build-vendor! url sha256 vendor))
-
-    ;; 2. copy to the working image — sparse (the vendor is a 10G rootfs pre-grown in build-vendor!,
-    ;; so no post-copy expand is needed; --sparse=always keeps the copy from inflating the holes).
+  (require-root!)
+  (packages/require-snapshot! target)
+  (let [base (ensure-base! target)
+        out  (str (fs/path out-dir (stage-img-name)))]
     (fs/create-dirs out-dir)
     (println "copy ->" out)
-    ($! cp --sparse=always [vendor] [out])
-
-    (println "staged ->" out "(rm" vendor "to rebuild the base)")
+    ($! cp --sparse=always [base] [out])
+    (from-snapshot! target out)
+    (println "staged ->" out)
     {:out out}))
 
 
-(defn- stage-target! [{:keys [target] :as opts}]
+(declare ensure-snapshot!)
+
+
+(defn stage-all!
+  "The snapshot this checkout builds with, pulled when needed, then a working image."
+  [target opts]
+  (require-root!)
+  (ensure-snapshot! target)
   (stage! target opts))
+
+
+;; ── the package snapshot ─────────────────────────────────────────────────────
+
+(defn- github-repo []
+  (let [origin (git "remote" "get-url" "origin")]
+    (or (second (re-find #"github\.com[:/](.+?)(?:\.git)?$" origin))
+        (throw (ex-info "origin is not a GitHub remote" {:origin origin})))))
+
+
+;; a snapshot is published on a git tag <prefix>-<n>, on the commit that changed the packages
+(def ^:private apt-tags {"rpi" "rpi-os-apt"})
+
+
+(defn- snapshot-tag
+  "The nearest snapshot tag behind this checkout, or nil."
+  [target]
+  (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true}
+                                    "git" "describe" "--tags" "--abbrev=0"
+                                    "--match" (str (get apt-tags target) "-*"))]
+    (when (zero? exit)
+      (str/trim out))))
+
+
+(defn- pull-snapshot! [target]
+  (require-root!)
+  (pinned target)
+  (let [tag (or (snapshot-tag target)
+                (lib-cli/user-error!
+                  (str "no package snapshot tag (" (get apt-tags target) "-*) behind this commit"
+                       " — make one: bb stage " target " apt build --fresh")
+                  {:target target}))
+        url (str "https://github.com/" (github-repo) "/releases/download/" tag
+                 "/" (fs/file-name (packages/snapshot target)))
+        tmp (str (packages/snapshot target) ".pulling")]
+    (fs/create-dirs (fs/parent tmp))
+    (println "pull" url)
+    ($! curl -fL --output [tmp] [url])
+    (packages/replace! target tmp tag)))
+
+
+(defn- ensure-snapshot!
+  "Pull this checkout's snapshot unless the one here is already it, or was made here."
+  [target]
+  (let [tag  (snapshot-tag target)
+        have (packages/pulled-from target)]
+    (cond
+      (not (fs/exists? (packages/snapshot target))) (pull-snapshot! target)
+      (nil? have) (println "package snapshot: made on this machine, kept"
+                           (if tag (str "(this checkout's tag: " tag ")") "(no tag behind this checkout)"))
+      (= have tag) (println "package snapshot:" tag)
+      :else (pull-snapshot! target))))
+
+
+(defn- apt-build!
+  "A whole dev build with downloads allowed, saved before its last apt step: the snapshot
+   here plus whatever the scripts now install beyond it, or with --fresh a new one from the
+   archives as they are now. Leaves the dev image it was recorded from."
+  [target {:keys [fresh]}]
+  (when-not fresh
+    (packages/require-snapshot! target))
+  (let [pin (pinned target)
+        out (str (fs/path out-dir (str/replace (stage-img-name) #"\.img$" "-dev.img")))]
+    (build-base! pin out (if fresh from-archives! (partial extending-snapshot! target)))
+    (image/apply! {:img out :dev true :save-packages true
+                   :image {:platform target :base pin}})
+    (println "dev image ->" out)))
+
+
+;; GitHub's limit for one release file
+(def ^:private max-snapshot-bytes (* 2 1024 1024 1024))
+
+
+(defn- published-numbers [prefix]
+  (->> (str/split-lines (git "ls-remote" "--tags" "origin" (str prefix "-*")))
+       (keep #(second (re-find (re-pattern (str "refs/tags/" prefix "-(\\d+)$")) %)))
+       (map parse-long)))
+
+
+(defn- apt-publish!
+  "Put the snapshot made here on GitHub, on the next snapshot tag, created at this commit.
+   Never pushes code: the commit must already be there. Runs as the user, whose gh login it uses."
+  [target]
+  (let [prefix (get apt-tags target)
+        snap   (packages/snapshot target)
+        sha    (git "rev-parse" "HEAD")
+        stop!  #(lib-cli/user-error! % {:snapshot snap})]
+    (when-not (fs/exists? snap)
+      (stop! (str "no package snapshot at " snap)))
+    (when-let [tag (packages/pulled-from target)]
+      (stop! (str "the snapshot here is " tag ": already published")))
+    (when (>= (fs/size snap) max-snapshot-bytes)
+      (stop! "the snapshot is over GitHub's 2 GiB limit for one file"))
+    (when-not (str/blank? (git "status" "--porcelain" "--untracked-files=no"))
+      (stop! "uncommitted changes: commit and push what the snapshot was built from first"))
+    (git "fetch" "--quiet" "origin")
+    (when (str/blank? (git "branch" "-r" "--contains" sha))
+      (stop! "this commit is not on GitHub: push it first"))
+    (let [here (git "tag" "--points-at" sha "--list" (str prefix "-*"))]
+      (when-not (str/blank? here)
+        (stop! (str "this commit already carries " (first (str/split-lines here))))))
+    (let [tag (str prefix "-" (inc (reduce max 0 (published-numbers prefix))))]
+      (println "publish" snap "->" tag "at" (subs sha 0 7))
+      (p/shell {:inherit true} "gh" "release" "create" tag snap
+               "--repo" (github-repo) "--target" sha "--prerelease" "--title" tag
+               "--notes" "The apt package snapshot UjimaOS builds with, from this commit on. Not a product release.")
+      (git "fetch" "--quiet" "origin" "tag" tag)
+      (packages/mark-pulled! target tag)
+      (println "published ->" tag))))
 
 
 ;; ── the CLI ─────────────────────────────────────────────────────────────────
 
+(defn- target-cli [target]
+  {"all"
+   {:usage (str "Usage: stage " target)
+    :target #(stage-all! target %)
+    :spec {}}
+
+   "image"
+   {:usage (str "Usage: stage " target " image")
+    :target #(stage! target %)
+    :spec {}}
+
+   "apt"
+   {"pull"
+    {:usage (str "Usage: stage " target " apt pull")
+     :target (fn [_] (pull-snapshot! target))
+     :spec {}}
+
+    "publish"
+    {:usage (str "Usage: stage " target " apt publish")
+     :target (fn [_] (apt-publish! target))
+     :spec {}}
+
+    "build"
+    {:usage (str "Usage: stage " target " apt build [--fresh]")
+     :target #(apt-build! target %)
+     :spec {:fresh {:coerce :boolean
+                    :desc "New lists from the archives: every package moves to today's version"}}}}})
+
+
 (def cli
-  {"stage"
-   {"run"
-    {:usage "Usage: stage <target>"
-     :target stage-target!
-     :args [:target]
-     :spec {:target {:desc "Pinned base target (rpi)" :require true}}}}})
+  {"stage" (into {} (map (juxt identity target-cli)) (keys targets))})

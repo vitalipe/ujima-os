@@ -13,7 +13,7 @@
    :task (apply cli/-main "build" *command-line-args*)}
 
   stage
-  {:doc "Stage an image from the pinned base (vendor-cached)"
+  {:doc "Stage: <target> (snapshot + image) | <target> image | <target> apt pull | apt build [--fresh] | apt publish"
    :requires ([tools.cli :as cli])
    :task (apply cli/-main "stage" *command-line-args*)}
 

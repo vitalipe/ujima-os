@@ -6,7 +6,7 @@
    loopback audio rig. Not part of the release pipeline — run on dev images only; nothing
    under os/pipeline/dev/ may ship in a release.
 
-   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> [cleanup].
+   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> aptdone -> [cleanup].
 
    `project` is the read-only repo bind inside the chroot (default /ujima-src)."
   (:refer-clojure :exclude [run!])
@@ -25,7 +25,6 @@
     ;; `screen record` drives; its script is sent on each call, never installed). DEV-ONLY by design: a VNC server +
     ;; synthetic-input tooling are remote-control surfaces that must never ship in a release image,
     ;; so they go here (release skips this script), NOT in the install stage.
-    ($! apt-get update)
     ($! apt-get install -y --no-install-recommends
         "openssh-server" "rsync" "x11vnc" "maim" "xdotool" "ffmpeg")
     ;; the toolchain the desktop stage purged: a dev box compiles the desktop's native pieces
@@ -57,7 +56,4 @@
     ;; without real USB audio (the rig's rationale lives in the files)
     (files/install! project "dev/audio-rig/snd-aloop.conf" "/etc/modules-load.d/snd-aloop.conf")
     (files/install! project "dev/audio-rig/99-ujima-dev-audio-rig.conf"
-                    "/etc/wireplumber/wireplumber.conf.d/99-ujima-dev-audio-rig.conf")
-
-    ;; the downloaded .debs only; the lists stay, so apt works on a dev box as is
-    ($! apt-get clean)))
+                    "/etc/wireplumber/wireplumber.conf.d/99-ujima-dev-audio-rig.conf")))

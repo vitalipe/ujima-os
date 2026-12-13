@@ -12,7 +12,6 @@
 (defn run! [{:keys [project]}]
   (with-console-out
     ;; base packages ujimad needs at runtime
-    ($! apt-get update)
     ($! apt-get install -y --no-install-recommends
         "ca-certificates"
         "util-linux-extra"   ; hwclock — clock! persists a set clock to the RTC; Debian split it out of util-linux
@@ -91,7 +90,7 @@
     ;; classroom apps the launcher opens: install recipes live in each app's os/apps/<id>/install.edn —
     ;; scanned by build.apps. Runs HERE so the app packages — libreoffice,
     ;; chromium, inkscape, the fetched TurboWarp, … — bake into the cached vendor base instead of
-    ;; re-downloading every build. `apt-get update` above already primed the lists.
+    ;; re-downloading every build.
     (apps/install! project)
 
     ;; runtime babashka: the same vendored aarch64 binary we are running under,

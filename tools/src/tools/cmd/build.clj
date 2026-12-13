@@ -27,7 +27,7 @@
   "stage -> os apply -> pack make. Returns {:os <img-path> :pack <pack-path>}."
   [{:keys [out dev] :as opts}]
   (require-root!)
-  (let [{os-img :out} (stage/stage! "rpi" opts)
+  (let [{os-img :out} (stage/stage-all! "rpi" opts)
         os-img  (if dev
                   (let [d (str/replace os-img #"\.img$" "-dev.img")]
                     (fs/move os-img d {:replace-existing true})

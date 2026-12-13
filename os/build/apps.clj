@@ -77,7 +77,7 @@
 
 (defn install!
   "apt-install the deduped union of every :apt, fetch each :fetch payload, and apt-install each
-   pinned :deb. Assumes apt is already updated (the install stage runs `apt-get update` once)."
+   pinned :deb. The lists are the package snapshot's; no script refreshes them."
   [project]
   (let [rs   (mapv recipe! (app-dirs project))
         pkgs (->> rs (mapcat :apt) (remove nil?) distinct vec)]

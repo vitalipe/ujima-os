@@ -92,8 +92,6 @@
     (doseq [{:keys [name src]} (remove (set present) targets)]
       (println "native:" name "— no source at" src ", nothing to build"))
     (when (seq missing)
-      (when-not (seq (fs/glob "/var/lib/apt/lists" "*Packages"))
-        (sh! :apt-get "update"))
       ;; the Files app's runtime rides along explicitly (= manual), so the purge can't take it
       (apply sh! :apt-get "install" "-y" "--no-install-recommends" (concat (runtime-deps project) missing))
       (println "native: build-deps installed in" (secs t0)))

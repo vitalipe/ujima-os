@@ -19,6 +19,8 @@ version truth; branch names and build labels may disagree.
 
 - Reading what each slot holds no longer writes to the slots. An open "New version" or Update
   page did that once a minute, and could break an update installed from outside the Console.
+- An image is built with the same apt package versions every time, not the ones the archives
+  hold that day. Images built since 11 December had a newer Mesa on which Godot did not start.
 
 ## [0.6.1] - 2026-12-03
 
