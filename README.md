@@ -115,14 +115,9 @@ sudo bb build rpi pack --dev    # dev artifact (`bb dev` and `bb screen` command
 Dev images are wide open by design — ssh with the default `ujima/ujima` login and
 the VNC/input relay baked in. release images ship none of it.
 
-Every build installs its apt packages from the package snapshot,
-`out/cache/rpi/packages-snapshot.tar`: the apt lists and every package file. A snapshot is
-published on a git tag `rpi-os-apt-<n>`, put on the commit that changed the packages; a
-build pulls the one of the nearest such tag behind the checkout. A snapshot made or
-extended on this machine is never replaced by a build; with neither, a build stops. A build
-never reads the apt archives; `bb stage rpi apt build` is the only command that does. It runs
-a dev build that may download: plain, it keeps the snapshot's lists and adds only the files
-the scripts now need beyond it; with `--fresh` it reads new lists, so every package moves.
+Every build installs its apt packages from a package snapshot, pulled when needed from the
+nearest `rpi-os-apt-*` tag behind the checkout; a build never reads the apt archives. How
+the snapshot and the script pipeline work: [os/README.md](os/README.md).
 
 The first build fetches the pinned raspios base once and bakes the packages into it (the
 install stage), cached in `out/cache/` under a name made of the snapshot's lists and what
@@ -157,6 +152,8 @@ pipeline.
 sudo bb stage rpi                              # snapshot (pulled when needed) + base (cached) -> out/ujima-<branch>-<sha>.img
 sudo bb os apply out/ujima-….img --dev         # the script chain; or one at a time: bb os script <img> base
 ```
+
+The scripts `os apply` runs, in order, are drawn in [os/README.md](os/README.md).
 
 The image boots on its own — `dd` it to a card for a system with no A/B and no
 settings/storage partitions, so those paths land in the overlay's tmpfs and reset

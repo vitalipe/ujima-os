@@ -1,16 +1,9 @@
 (ns pipeline.ujimaify.script
-  "Runs INSIDE the target chroot as root. 'ujimaifies' the staged system: stages the boot
-   services that turn the staged runtime + desktop into a bootable session — the session
-   concern (unit + stop path + xinitrc), the persistent journal, the /ujima
-   runtime layout — then enables them and stamps the build. File contents (and their
-   HW-learned lessons) live in os/pipeline/ujimaify/<concern>/; this script is the pulls + the few
-   actions. Writing/enabling units lives here (rare); *restarting* them for a live
-   iteration is the CLI's job (`dev push`), not this script. (fstab is written per-slot
-   at install time — ujima.device.ab/install-into-slot! — not here.)
-
-   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> [cleanup].
-
-   `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  "Runs INSIDE the target chroot as root. Stages and enables the boot services that turn the
+   staged runtime + desktop into a bootable session (the session unit, its stop path and
+   xinitrc, the persistent journal, the /ujima layout), then stamps the build. File contents
+   live in os/pipeline/ujimaify/<concern>/. fstab is written per slot at install time
+   (ujima.device.ab/install-into-slot!), not here."
   (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$! with-console-out]]
             [build.files :as files]))

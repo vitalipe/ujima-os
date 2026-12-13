@@ -1,13 +1,8 @@
 (ns pipeline.desktop.script
-  "Runs INSIDE the target chroot as root (and is the live `dev push desktop` deploy path).
-   Stages the ujima *desktop* layer — the desktop/ tree, plus its concern files under
-   os/pipeline/desktop/ (theme, fonts, links, files, chooser) — onto the base. The graphical
-   session's systemd unit lives in the ujimaify stage; runtime desktop *settings* (wallpaper,
-   resolution, …) are ujimad's job at runtime, not this build script.
-
-   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> [cleanup].
-
-   `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  "Runs INSIDE the target chroot as root, and is the live `dev push desktop` deploy path.
+   Stages the desktop/ tree and its concern files under os/pipeline/desktop/ (theme, fonts,
+   links, files, chooser) onto the base. Desktop settings (wallpaper, resolution, …) are
+   ujimad's job at runtime, not this script's."
   (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$! with-console-out]]
             [babashka.fs :as fs]

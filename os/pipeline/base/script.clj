@@ -1,13 +1,7 @@
 (ns pipeline.base.script
-  "Runs INSIDE the target chroot as root. Turns a stock raspios rootfs into the ujima *base*:
-   strips the first-boot machinery, disables cloud-init, and provisions the login user
-   (passwordless console autologin + passwordless sudo) — a clean, bootable, logged-in machine
-   that the ujimad/desktop layers build on. Static files live in os/pipeline/base/<concern>/ (login,
-   identity, x11, network, smb); this script is the pulls + the actions. (fstab + boot units → the ujimaify stage.)
-
-   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> [cleanup].
-
-   `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  "Runs INSIDE the target chroot as root. Turns a stock raspios rootfs into the ujima base:
+   strips the first-boot machinery, disables cloud-init and provisions the login user (console
+   autologin, passwordless sudo). Static files live in os/pipeline/base/<concern>/."
   (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$ $! $? with-console-out]]
             [babashka.fs :as fs]

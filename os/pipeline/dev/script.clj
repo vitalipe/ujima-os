@@ -1,14 +1,8 @@
 (ns pipeline.dev.script
-  "Runs INSIDE the target chroot as root. Layers DEV-only conveniences onto a configured ujima
-   image: an SSH server for headless access, x11vnc + maim + xdotool + ffmpeg for the desktop relay
-   (`tools dev vnc` / `screen shot|click|type|key|record`), the dev kit (os/pipeline/dev/kit ->
-   /ujima/dev: wifi, lock-fs, peek, the build-* producers), a tagged shell prompt, and the
-   loopback audio rig. Not part of the release pipeline — run on dev images only; nothing
-   under os/pipeline/dev/ may ship in a release.
-
-   Pipeline: install -> boot -> base -> runtime -> desktop -> ujimaify -> [dev] -> aptdone -> [cleanup].
-
-   `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+  "Runs INSIDE the target chroot as root. Dev images only: an SSH server, x11vnc + maim +
+   xdotool + ffmpeg for `bb dev vnc` and `bb screen`, the dev kit (os/pipeline/dev/kit ->
+   /ujima/dev), a tagged shell prompt and the loopback audio rig. Nothing under
+   os/pipeline/dev/ may ship in a release."
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
             [lib.shell :refer [$! sh! with-console-out]]

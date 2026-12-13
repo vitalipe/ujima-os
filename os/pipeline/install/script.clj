@@ -1,8 +1,6 @@
 (ns pipeline.install.script
   "Runs INSIDE the target chroot (aarch64 bb under qemu) as root.
-   Installs runtime packages and the runtime babashka.
-
-   `project` is the read-only repo bind inside the chroot (default /ujima-src)."
+   Installs runtime packages and the runtime babashka."
   (:refer-clojure :exclude [run!])
   (:require [lib.shell :refer [$! with-console-out]]
             [build.apps :as apps]
