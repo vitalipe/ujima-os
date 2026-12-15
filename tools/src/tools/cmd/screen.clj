@@ -222,7 +222,7 @@
      :spec {:ip       {:desc "Target RPI host or IP" :require true :coerce :string}
             :out      {:desc "Host folder for recording.mkv and report.edn" :default "tmp/screen/recording"}
             :fps      {:desc "Frames per second to record" :default 60 :coerce :long}
-            :pointer  {:desc "Draw the pointer in the video; its movement then counts as change" :coerce :boolean}
+            :pointer  {:desc "Draw the pointer into the video, as it looked at the start: its movement then counts as change" :coerce :boolean}
             :timeout  {:desc "Seconds to wait for a still screen before starting anyway" :default 10 :coerce :long}
             :display  {:desc "X display to record" :default ":0"}
             :xauth    {:desc "Xauthority path on the device" :default "/home/ujima/.Xauthority"}

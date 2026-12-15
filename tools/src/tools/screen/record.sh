@@ -42,11 +42,53 @@ echo "start $state $ms" >&2
 [ "$(tail -c +55 "$d/a" | tr -d '\0' | wc -c)" -eq 0 ] && echo blank >&2
 rm -f "$d/a"
 
+# The screen is read from the kernel, not through X: a grab through X keeps the X server
+# busy, and everything that draws or moves the pointer then waits behind it.
+sudo -n true 2>/dev/null || { echo "reading the screen needs sudo without a password on the device" >&2; exit 2; }
+card=$(ls /sys/class/drm | sed -n 's/^\(card[0-9]*\)-.*/\1/p' | head -n 1)
+[ -n "$card" ] || { echo "no display card under /sys/class/drm" >&2; exit 2; }
+kms=(-device "/dev/dri/$card" -f kmsgrab)
+
+# The pointer is a plane of its own, so the screen's plane never shows it. Its picture is
+# taken here, and drawn into the video afterwards at each place the plan moved it to.
+if [ "$MOUSE" = 1 ]; then
+  # <plane id> <x> <y> of the one lit plane that is smaller than the screen
+  read -r plane px py < <(sudo cat "/sys/kernel/debug/dri/${card#card}/state" | awk -v full="$SIZE" '
+    /^plane\[/ { id = $1; gsub(/[^0-9]/, "", id) }
+    /fb=/      { lit = ($1 != "fb=0") }
+    /crtc-pos=/ && lit { split($1, a, /[=+]/); if (a[2] != full) print id, a[3], a[4] }' | tail -n 1)
+  [ -n "$plane" ] || { echo "the pointer is not on the screen" >&2; exit 2; }
+  eval "$(xdotool getmouselocation --shell </dev/null)"
+  # the plane sits up and left of the pointer by the picture's hot spot
+  hx=$((X - px)) hy=$((Y - py))
+  sudo ffmpeg -nostdin -hide_banner -loglevel error "${kms[@]}" -plane_id "$plane" -i - \
+    -vf hwdownload,format=bgra -frames:v 1 -y "$d/pointer.png" </dev/null \
+    || { echo "cannot read the pointer's picture" >&2; exit 2; }
+  # where the picture is drawn, as a sum over the moves so far: x0 + dx*gte(t,when) + ...
+  xs=("$px") ys=("$py") lx=$px ly=$py
+fi
+
+# ffmpeg refuses an expression nested deeper than 100, so the terms are added in pairs
+sum() {
+  local -a a=("$@") b
+  local i
+  while [ ${#a[@]} -gt 1 ]; do
+    b=()
+    for ((i = 0; i + 1 < ${#a[@]}; i += 2)); do b+=("(${a[i]}+${a[i + 1]})"); done
+    [ $((${#a[@]} % 2)) -eq 1 ] && b+=("${a[-1]}")
+    a=("${b[@]}")
+  done
+  echo "${a[0]}"
+}
+
+# No stream probing: it holds the first third of a second back, then encodes it in a burst.
 # -t is an input option: after -i, with -copyts, it stops the recording after two frames
 # showinfo logs each frame's wall-clock stamp; setpts then makes the file start at zero
-ffmpeg -nostdin -hide_banner -nostats -loglevel info -use_wallclock_as_timestamps 1 \
-  -f x11grab -draw_mouse "$MOUSE" -framerate "$FPS" -video_size "$SIZE" -t "$DUR" -i "$DISPLAY" \
-  -copyts -vf showinfo,setpts=PTS-STARTPTS -c:v libx264rgb -qp 0 -preset ultrafast -y "$d/recording.mkv" \
+# checksum=0: the checksum is a whole core's work at 1080p, and only the host reads one
+sudo ffmpeg -nostdin -hide_banner -nostats -loglevel info -use_wallclock_as_timestamps 1 \
+  -fpsprobesize 0 -analyzeduration 0 "${kms[@]}" -framerate "$FPS" -t "$DUR" -i - \
+  -copyts -vf "hwdownload,format=bgr0,showinfo=checksum=0,setpts=PTS-STARTPTS" \
+  -c:v libx264rgb -qp 0 -preset ultrafast -y "$d/recording.mkv" \
   </dev/null >/dev/null 2>"$d/ff.log" &
 ff=$!
 
@@ -76,6 +118,12 @@ while read -r at idx xdo; do
   xdotool $xdo </dev/null || echo "xdotool failed on step $idx" >&2
   b=${EPOCHREALTIME/[.,]/}
   echo "$idx $((a - f0us)) $((b - f0us))" >> "$d/inputs.log"
+  if [ "$MOUSE" = 1 ] && [ "${xdo%% *}" = mousemove ]; then
+    read -r _ mx my _ <<< "$xdo"
+    printf -v when '%d.%06d' $(((b - f0us) / 1000000)) $(((b - f0us) % 1000000))
+    xs+=("$((mx - hx - lx))*gte(t,$when)") ys+=("$((my - hy - ly))*gte(t,$when)")
+    lx=$((mx - hx)) ly=$((my - hy))
+  fi
 done < <(plan)
 
 wait "$ff"
@@ -85,6 +133,15 @@ if [ $rc -ne 0 ]; then
   echo "the recorder failed:" >&2
   tail -n 5 "$d/ff.log" >&2
   exit 3
+fi
+
+if [ "$MOUSE" = 1 ]; then
+  echo "[0:v][1:v]overlay=x='$(sum "${xs[@]}")':y='$(sum "${ys[@]}")':format=rgb" > "$d/draw"
+  # passthrough keeps every frame and its stamp; rgb keeps the other pixels as recorded
+  ffmpeg -nostdin -hide_banner -loglevel error -i "$d/recording.mkv" -i "$d/pointer.png" \
+    -/filter_complex "$d/draw" -fps_mode passthrough -c:v libx264rgb -qp 0 -preset ultrafast -y "$d/shown.mkv" </dev/null \
+    || { echo "cannot draw the pointer into the recording" >&2; exit 3; }
+  mv "$d/shown.mkv" "$d/recording.mkv"
 fi
 
 tar -C "$d" -cf - recording.mkv inputs.log notes.log
