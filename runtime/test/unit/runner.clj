@@ -1,9 +1,9 @@
 (ns runner
   (:require [clojure.test :as test]
-            [lib.task.timeline-test]
             [lib.task.flow-test]
             [lib.task.task-test]
             [lib.task.probe-test]
+            [lib.cli-test]
 
             [lib.shell-test]
             [lib.shell.command-test]
@@ -60,9 +60,9 @@
 
 (def test-namespaces
   '[lib.task.task-test
-    lib.task.timeline-test
     lib.task.flow-test
     lib.task.probe-test
+    lib.cli-test
 
     lib.shell-test
     lib.shell.command-test

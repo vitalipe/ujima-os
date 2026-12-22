@@ -14,7 +14,6 @@
             [lib.io                 :as io]
             [lib.task               :as task]
             [lib.task.flow          :refer [flow]]
-            [lib.task.timeline      :as timeline]
             [malli.core             :as m]
             [malli.error            :as me]
             [schema.ujima.storage   :as schema]
@@ -101,18 +100,13 @@
     :invalid))
 
 
-(defn- task-result [t]
-  (:payload (timeline/timeline->last-of (task/task->timeline t) (:id t))))
-
-
 (defn- ->entry
   "FACTS (with :kind and :name) at the state TASK gives, plus what the task brought."
   [facts task]
   (let [state (task->state task)]
     (case state
-      :mounted (merge facts {:state state} (task-result task))
-      :invalid (let [{:keys [error message]} (task-result task)]
-                 (assoc facts :state state :reason (or (ex-message error) message)))
+      :mounted (merge facts {:state state} (:value @task))
+      :invalid (assoc facts :state state :reason (get-in @task [:error :message]))
       (assoc facts :state state))))
 
 

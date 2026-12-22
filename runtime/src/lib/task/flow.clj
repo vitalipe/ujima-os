@@ -46,9 +46,10 @@
 (defmacro flow!
   "Creates a root flow and runs it synchronously with `task/run!!`.
 
-   Returns the completed root task timeline."
+   Returns the finished task: `@` reads its snapshot, `task/result!` its value."
   [name & body]
-  `(task/run!! (flow ~name ~@body)))
+  `(doto (flow ~name ~@body)
+     (task/run!!)))
 
 
 (defmacro <join!
@@ -56,42 +57,20 @@
 
    `target-progress` is the parent progress value the child should map to when
    it completes successfully. The child may be cold; `task/join!!` starts it
-   when necessary. With `name`, the child — it must be cold — is joined under
-   that name. Returns the child task.
+   when necessary. With `name`, the parent's reducers see the join under that
+   name, and so does a failure. Returns the child task: `(:value @child)` is
+   what it finished with.
 
    Must be used inside flow or flow!."
   ([target-progress child-expr]
    `(let [child# ~child-expr]
-      (task/join!! ~'task* child# ~target-progress)
+      (task/join!! ~'task* child# {:progress-target ~target-progress})
       child#))
 
   ([target-progress name child-expr]
-   `(<join! ~target-progress (task/named ~child-expr ~name))))
-
-
-(defn value-of
-  "The value of the step `task` finished under `name`: the payload of that direct
-   child's latest `:done` event in its timeline. Throws when no such step has
-   finished."
-  [task name]
-  (let [path [(:name task) name]
-        done (->> (task/task->timeline task)
-                  (filter #(and (= :done (:type %)) (= path (:path %))))
-                  (last))]
-    (when-not done
-      (throw
-        (ex-info (str "No step " name " has finished")
-                 {:type :error/no-step-done
-                  :task (:name task)
-                  :step name})))
-    (:payload done)))
-
-
-(defmacro <value-of
-  "The value of the step the current flow finished under `name` — the name given
-   to `<step!` or `<join!`. Must be used inside flow or flow!."
-  [name]
-  `(value-of ~'task* ~name))
+   `(let [child# ~child-expr]
+      (task/join!! ~'task* child# {:name ~name :progress-target ~target-progress})
+      child#)))
 
 
 (defmacro <step!
@@ -103,10 +82,7 @@
 
    Must be used inside flow or flow!."
   [target-progress name & body]
-  `(let [child# (flow ~name
-                  ~@body)]
-     (task/join!! ~'task* child# ~target-progress)
-     child#))
+  `(<join! ~target-progress (flow ~name ~@body)))
 
 
 (comment "example"

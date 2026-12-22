@@ -108,7 +108,7 @@
         e (->entry {:uuid "U" :kind :usb :name "U"} t)]
     (is (= :invalid (:state e)))
     (is (= "mount: unknown filesystem type 'exfat'" (:reason e))
-        "the reason comes off the task timeline, not a hand-maintained field")))
+        "the reason comes off the task snapshot, not a hand-maintained field")))
 
 
 ;; --- machine partitions -----------------------------------------------------
@@ -243,3 +243,15 @@
 (deftest an-event-of-no-known-type-is-refused
   (storage/init! {:mounts-dir (str (fs/create-temp-dir)) :peers-dir (str (fs/create-temp-dir)) :places []})
   (is (thrown? IllegalArgumentException (storage/handle-event! {:type :storage/bogus}))))
+
+
+
+(deftest the-pass-after-a-mount-runs-whether-it-mounted-or-not
+  (doseq [[mount expected] [[(flow :storage/mount {:mount "/x" :tokens {}})                  :mounted]
+                            [(flow :storage/mount (throw (ex-info "mount: no such device" {}))) :invalid]]]
+    (let [landed (promise)]
+      (with-redefs [storage/handle-event! (fn [event] (deliver landed [event (task->state mount)]))]
+        (let [land (#'storage/land! mount {:uuid "U"})]
+          (is (= [{:type :storage/landed} expected] (deref landed 3000 :timeout))
+              "the pass sees the mount already ended")
+          (is (some? (deref (future (last (task/snapshots land))) 3000 nil))))))))

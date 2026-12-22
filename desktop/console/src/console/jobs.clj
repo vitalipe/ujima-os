@@ -1,13 +1,13 @@
 (ns console.jobs
-  "Jobs over a send fn. One act = one lib.task: per-target replies
-   append :peer-result events as they arrive, and the reply deadline appends
-   :noreply for the silent ones. A job view is a reduce of that timeline —
-   per-verb meaning (restart's :ok reads as :accepted) lives only here.
+  "Jobs over a send fn. One act = one lib.task: each target's reply reaches the task
+   as one :peer-result event, the silent ones as :noreply at the reply deadline, and a
+   reducer keeps them by peer. A job view reads that snapshot — per-verb meaning
+   (restart's :ok reads as :accepted) lives only here.
    A reply is a keyword (:ok :fail :noreply) or {:status kw :data {...}} when
    the verb returns data (checks). Jobs carry the :app that started them
    (:circle | :setup) so each panel's view sees only its own actions."
-  (:require [lib.task          :as task]
-            [lib.task.timeline :as timeline :refer [->TimelineEvent]]))
+  (:require [clojure.core.async :as async]
+            [lib.task           :as task]))
 
 
 (def ^:private reply-timeout-ms 8500)   ;; a hair over the 8s command transport — a job never gives up first
@@ -19,28 +19,49 @@
 (defn- reply-status [reply] (if (map? reply) (:status reply) reply))
 (defn- reply-data   [reply] (when (map? reply) (:data reply)))
 
-(defn- result-event [{:keys [id name]} peer reply]
-  (->TimelineEvent id [name] :peer-result (java.time.Instant/now) {:peer peer :reply reply}))
 
-(defn- unanswered? [timeline peer]
-  (not-any? #(and (= :peer-result (:type %))
-                  (= peer (get-in % [:payload :peer])))
-            timeline))
+(defn- replies
+  "The :replies reducer: peer -> its reply."
+  [replies {:keys [type peer reply]}]
+  (if (= :peer-result type)
+    (assoc replies peer reply)
+    replies))
 
-(defn- fanout [send! verb targets args]
+
+(defn- ask!
+  "PEER's answer onto RESULTS, off this thread. A send that throws is that peer's :fail."
+  [send! results peer verb args]
+  (future
+    (async/>!! results [peer (try
+                               (send! peer verb args)
+                               (catch Throwable _ :fail))])))
+
+
+(defn- fanout
+  "The task body: every peer is asked at once, and this thread alone says how each one
+   ended — its reply as it comes, :noreply for whoever is still silent at the deadline.
+   A reply landing after that has no reader."
+  [send! verb targets args]
   (fn [t]
-    (let [reply!   (fn [peer reply]
-                     (task/event! t (result-event t peer reply) #(unanswered? % peer)))
-          futs     (doall (for [peer targets]
-                            (future
-                              (let [reply (send! peer verb args)]
-                                (when (not= :noreply (reply-status reply))
-                                  (reply! peer reply))))))
-          deadline (+ (System/currentTimeMillis) reply-timeout-ms)]
-      (doseq [f futs]
-        (deref f (max 1 (- deadline (System/currentTimeMillis))) :timeout))
-      (doseq [peer targets]
-        (reply! peer :noreply))
+    (let [peers    (distinct targets)
+          results  (async/chan (max 1 (count peers)))
+          deadline (async/timeout reply-timeout-ms)
+          reply!   (fn [peer reply]
+                     (task/event! t {:type :peer-result :peer peer :reply reply}))]
+
+      (doseq [peer peers]
+        (ask! send! results peer verb args))
+
+      (loop [silent (set peers)]
+        (when (seq silent)
+          (let [[answer from] (async/alts!! [results deadline])]
+            (if (= from deadline)
+              (doseq [peer silent]
+                (reply! peer :noreply))
+              (let [[peer reply] answer]
+                ;; a send that gave up says so here as the deadline would: no data
+                (reply! peer (if (= :noreply (reply-status reply)) :noreply reply))
+                (recur (disj silent peer)))))))
       nil)))
 
 
@@ -55,7 +76,8 @@
 (defn act!
   "Starts verb against targets on an async thread; returns the job id."
   [send! app verb targets args]
-  (let [t (task/->task verb (fanout send! verb targets args))]
+  (let [t (-> (task/->task verb (fanout send! verb targets args))
+              (task/with-reducer :replies replies {}))]
     (remember! t {:task t :verb verb :targets targets :app app})
     (task/run! t)
     (:id t)))
@@ -76,29 +98,22 @@
 (defn- local-view
   "A local job's progress, its last message, and how it ended."
   [task]
-  (let [tl     (task/task->timeline task)
-        id     (:id task)
-        latest (fn [type] (:payload (timeline/timeline->last-of-type tl id type)))
-        error  (latest :error)]
-    (cond-> {:progress (timeline/timeline->progress tl)
-             :message  (:message (latest :progress))}
-      error          (assoc :error (or (ex-message (:error error)) (:message error)))
-      (latest :done) (assoc :result (latest :done)))))
+  (let [{:keys [value error] {:keys [progress message]} :progress} @task]
+    (cond-> {:progress progress
+             :message  message}
+      error (assoc :error (:message error))
+      value (assoc :result value))))
 
 
 (defn- job-view [{:keys [task verb targets app local]}]
-  (let [replies (into {}
-                      (comp (filter #(= :peer-result (:type %)))
-                            (map (fn [{{:keys [peer reply]} :payload}]
-                                   [peer reply])))
-                      (task/task->timeline task))
+  (let [{:keys [replies status]} @task
         data    (into {} (keep (fn [[peer reply]]
                                  (when-let [d (reply-data reply)] [peer d])))
                       replies)]
     (cond-> {:job      (:id task)
              :verb     verb
              :app      app
-             :finished (boolean (task/finished? task))
+             :finished (contains? #{:done :error} status)
              :peers    (into {}
                              (map (fn [id]
                                     [id (if-let [reply (get replies id)]

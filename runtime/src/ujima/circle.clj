@@ -14,7 +14,6 @@
             [lib.task            :as task]
             [lib.task.flow       :refer [flow <join!]]
             [lib.task.probe      :as probe]
-            [lib.task.timeline   :as timeline]
             [malli.core          :as m]
             [schema.ujima.shares :as schema]
             [ujima.circle.beat   :as beat]
@@ -85,10 +84,9 @@
   (select-keys peer [:host :port :boot :hash]))
 
 (defn- failed-at
-  "When ATTEMPT recorded its :error, in millis."
+  "When ATTEMPT ended, in millis."
   [attempt]
-  (.toEpochMilli ^java.time.Instant
-                 (:time (timeline/timeline->last-of (task/task->timeline attempt) (:id attempt)))))
+  (.toEpochMilli ^java.time.Instant (:finished-at @attempt)))
 
 
 (declare act! project!)
@@ -110,7 +108,9 @@
         (try (<join! 100 attempt)
              (catch Throwable e
                (log/warn "circle: could not read a peer"
-                         {:id id :host (:host args) :error (ex-message (:error (:child-error (ex-data e))))})))
+                         {:id    id
+                          :host  (:host args)
+                          :error (or (get-in (ex-data e) [:child-error :message]) (ex-message e))})))
 
         (try (locking lock (act!) (project!))
              (catch Throwable e

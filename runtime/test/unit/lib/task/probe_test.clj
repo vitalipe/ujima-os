@@ -20,7 +20,7 @@
     (is (nil? @p))
     (is (= [] @asked) "made, not run")
 
-    (probe/run!! p 1)
+    (is (= :done (:status (probe/run!! p 1))) "run!! gives the attempt's final snapshot")
     (is (= :done (probe/probe->state p)))
     (is (= 10 @p))
     (is (task/finished? (probe/probe->task p)) "the attempt is a task")
@@ -55,3 +55,31 @@
     (probe/run!! p :ok)
     (is (= :done (probe/probe->state p)))
     (is (= :answer @p))))
+
+
+
+(deftest an-attempt-that-was-replaced-cannot-bring-its-answer-back
+  (let [gate (promise)
+        p    (probe/->probe (fn [mode]
+                              (flow :ask
+                                (case mode
+                                  :slow (do @gate :stale)
+                                  :new  :fresh))))
+        old  (probe/run! p :slow)]
+    (probe/run!! p :new)
+    (is (= :fresh @p))
+
+    (deliver gate :go)
+    (is (settle #(task/finished? old)))
+    (is (= :stale (task/result! old)) "the old attempt did finish, with its own answer")
+    (is (= :fresh @p) "and the probe never shows it")
+    (is (= :done (probe/probe->state p)))))
+
+
+(deftest a-failed-attempt-says-when-it-ended
+  (let [p      (probe/->probe (fn [] (flow :ask (error! :probe/bad "no"))))
+        before (java.time.Instant/now)
+        ended  (:finished-at (probe/run!! p))]
+    (is (= :error (probe/probe->state p)))
+    (is (not (.isBefore ^java.time.Instant ended before)))
+    (is (= ended (:finished-at @(probe/probe->task p))))))

@@ -2,76 +2,110 @@
   "Observable, single-start tasks for process-like operations.
 
    A task is created cold with its code function and is started once by `run!`
-   or `run!!`. Its append-only timeline is the source of truth for state and
-   history; its core.async channel provides live notifications for consumers
-   that also read or poll that timeline. A running parent can import child task
-   events with `join!!`."
+   or `run!!`. It keeps no history: every event runs each reducer on its own
+   slot, and the new snapshot is published in one atomic step.
+
+     (def t (-> (->task :fetch f)
+                (with-reducer :seen (fn [n _] (inc n)) 0)))
+     (run! t)
+     @t               ; => {:id 7 :name :fetch :revision 3 :status :running
+                      ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
+     (snapshots t)    ; a blocking seq of snapshots, ending with the final one
+     (result! t)      ; the value, or the body's exception thrown again
+
+   A reducer is `(fn [slot-value event])`. The built-in slots are `:status`,
+   `:value`, `:error`, `:progress`, `:started-at` and `:finished-at`; a reducer
+   added on one of them replaces it. Only the start claim and the terminal gate
+   live outside the reducers."
 
   (:refer-clojure :exclude [run!])
-  (:require [clojure.core.async :as async]
-            [lib.task.timeline :refer [->TimelineEvent
-                                         terminal-event?
-                                         timeline->last-of
-                                         timeline->state
-                                         timeline->progress]]))
+  (:require [clojure.core.async :as async]))
 
 
 (def next-id* (atom 0))
 
 
-(defn- clamp [from to value]
+(defn- percent [value]
   (-> value
-      (max from)
-      (min to)))
+      (max 0)
+      (min 100)
+      (double)
+      (Math/round)))
 
 
-(defn- round [value]
-  (-> value
-    (double)
-    (Math/round)))
+;; ── the built-in reducers ───────────────────────────────────────────────────
+
+(defn- status [status {:keys [type]}]
+  (case type
+    :started :running
+    :done    :done
+    :error   :error
+    status))
 
 
-(defn- commit-event!
-
-  ([timeline* id event]
-   (commit-event! timeline* id event (constantly true)))
-
-  ([timeline* id event allow?]
-   (loop []
-
-     (let [prv    @timeline*
-           nxt    (conj prv event)
-           cas!   (partial compare-and-set! timeline*)
-
-           ?parent-ended (terminal-event? (timeline->last-of prv id))
-           ?event-ended  (terminal-event? (timeline->last-of prv (:id event)))
-           ?allowed      (allow? prv)]
-
-       (cond
-
-         ?parent-ended  nil
-         ?event-ended   nil
-         (not ?allowed) nil
+(defn- value [value event]
+  (if (= :done (:type event)) (:value event) value))
 
 
-         ;; try cmp-set!
-         (cas! prv nxt)  event
-
-         ;; retry
-         :otherwise      (recur))))))
+(defn- error [error event]
+  (if (= :error (:type event)) (:error event) error))
 
 
-(defn- task-event [{:keys [id name]} type payload]
-  (->TimelineEvent id [name] type (java.time.Instant/now) payload))
+(defn- started-at [at {:keys [type time]}]
+  (if (= :started type) time at))
 
 
-(defrecord UjimaTask [id          ;; task id, use this to filter
-                      name        ;; task name keyword, used to group child tasks etc
-                      ch*         ;; carries wake-up/event notifications, must use a sliding buffer so `event!`
-                                  ;; does not block on slow consumers.
+(defn- finished-at [at {:keys [type time]}]
+  (if (contains? #{:done :error} type) time at))
 
-                      timeline*   ;; task timeline append only, the source of truth.
-                      code])
+
+(defn- joined-progress
+  "SLOT after a `:join` event: the child's own 0–100 mapped onto the span from where this
+   task stood when the join began (`:from`) to the step's `:progress-target`."
+  [slot {{target :progress-target} :step child :child}]
+  (let [from (if (= (:id child) (:child slot)) (:from slot) (:progress slot))
+        {child-% :progress message :message} (:progress child)]
+    (cond
+      (nil? target)             slot
+      (= :done (:status child)) {:progress (percent target) :message "done"}
+
+      ;; a child that has said nothing yet leaves the message alone
+      (or (pos? child-%) message)
+      {:progress (percent (+ from (* (- target from) (/ child-% 100))))
+       :message  message
+       :child    (:id child)
+       :from     from}
+
+      :otherwise (assoc slot :child (:id child) :from from))))
+
+
+(defn- progress [slot event]
+  (case (:type event)
+    :progress {:progress (:progress event) :message (:message event)}
+    :done     {:progress 100 :message (:message slot)}
+    :join     (joined-progress slot event)
+    slot))
+
+
+(def ^:private built-in
+  ;; slot -> [reducer initial-value]
+  {:status      [status :new]
+   :value       [value nil]
+   :error       [error nil]
+   :progress    [progress {:progress 0 :message nil}]
+   :started-at  [started-at nil]
+   :finished-at [finished-at nil]})
+
+
+;; ── the task ────────────────────────────────────────────────────────────────
+
+(defrecord UjimaTask [id          ;; task id
+                      name        ;; task name keyword
+                      code        ;; (fn [task]), the body
+                      state*      ;; {:phase :reducers :snapshot :cause}, swapped as one value
+                      followers*] ;; the wake-up flags of whoever reads `snapshots`
+  clojure.lang.IDeref
+  (deref [_] (:snapshot @state*)))
 
 
 (defn task?
@@ -80,62 +114,132 @@
   (instance? UjimaTask x))
 
 
-(defn task->timeline
-  "Returns a snapshot of the task's append-only event timeline.
-
-   This is the source of truth for polling clients and derived task state. A
-   parent task's timeline may include imported child events."
-
-  [{timeline :timeline*}]
-  @timeline)
-
-
 (defn task->state
-  "Returns the root task state derived from its current timeline."
-  [{timeline* :timeline*}]
-  (timeline->state @timeline*))
+  "The task's lifecycle state: :new, :running, :done or :error."
+  [{:keys [state*]}]
+  (:phase @state*))
 
 
 (defn finished?
-  "Returns true when the root task has recorded a terminal event."
-  [{id :id timeline* :timeline*}]
-  (->  @timeline*
-    (timeline->last-of id)
-    (terminal-event?)))
+  "Returns true when the task has ended, as :done or :error."
+  [task]
+  (contains? #{:done :error} (task->state task)))
 
 
-(defn named
-  "Returns cold `task` under `name`, so the caller that joins a reusable task says what it
-   is there. Throws when the task has started: its events already carry the old name."
-  [task name]
-  (when-not (= :new (task->state task))
-    (throw
-      (ex-info "Cannot rename a task that has started"
-               {:type :error/task-running
-                :task (:name task)
-                :name name})))
-  (assoc task :name name))
+(defn with-reducer
+  "Adds reducer `f` on `slot` of cold `task`, starting from `init`; a reducer already on
+   that slot is replaced. `f` is `(fn [slot-value event])`, it must be pure, and it sees
+   every event of the task. Returns the task."
+  ([task slot f]
+   (with-reducer task slot f nil))
+
+  ([{:keys [state* name] :as task} slot f init]
+   (when (contains? #{:id :name :revision} slot)
+     (throw
+       (ex-info "This slot is not a reducer's to own"
+                {:type :error/reserved-slot :task name :slot slot})))
+   (swap! state*
+          (fn [state]
+            (when-not (= :new (:phase state))
+              (throw
+                (ex-info "Cannot add a reducer to a task that has started"
+                         {:type :error/task-running :task name :slot slot})))
+            (-> state
+                (assoc-in [:reducers slot] f)
+                (assoc-in [:snapshot slot] init))))
+   task))
+
+
+(defn recorder
+  "A reducer that keeps the task's last `limit` events and counts the ones it let go:
+   `(with-reducer task :trace (recorder 100))` gives `{:events [...] :dropped 0}`."
+  [limit]
+  (fn [slot event]
+    (let [events  (conj (:events slot []) event)
+          dropped (:dropped slot 0)]
+      (if (> (count events) limit)
+        {:events (vec (rest events)) :dropped (inc dropped)}
+        {:events events :dropped dropped}))))
+
+
+;; ── one event, one step ─────────────────────────────────────────────────────
+
+(defn- reduced-slots
+  "SNAPSHOT after every reducer took EVENT on its own slot. A reducer that throws stops the
+   step — except on :error, where it keeps what it had, so a task can always end."
+  [reducers snapshot event]
+  (let [type (:type event)]
+    (reduce-kv
+      (fn [slots slot f]
+        (let [was (get snapshot slot)]
+          (assoc slots slot
+                 (try
+                   (f was event)
+                   (catch Throwable e
+                     (when-not (= :error type)
+                       (throw
+                         (ex-info (str "Reducer " slot " failed on " type ": " (ex-message e))
+                                  {:type :error/reducer-failed :slot slot :event type}
+                                  e)))
+                     was)))))
+      snapshot
+      reducers)))
+
+
+(defn- step
+  "STATE after EVENT, nil when the gate refuses it: only a cold task starts, only a running
+   one takes anything else."
+  [{:keys [phase reducers snapshot] :as state} event cause]
+  (let [type (:type event)]
+    (when (= phase (if (= :started type) :new :running))
+      (let [slots (reduced-slots reducers snapshot event)]
+        (assoc state
+               :phase    (case type :started :running, :done :done, :error :error, phase)
+               :cause    cause
+               :snapshot (if (= slots snapshot)
+                           snapshot
+                           (assoc slots :revision (inc (:revision snapshot)))))))))
+
+
+(defn- wake!
+  "Flags every reader of `snapshots` when there is something new to read; an ended task
+   lets them all go."
+  [{:keys [followers*]} was now]
+  (cond
+    (contains? #{:done :error} (:phase now))
+    (doseq [flag (first (reset-vals! followers* #{}))]
+      (async/close! flag))
+
+    (not (identical? (:snapshot was) (:snapshot now)))
+    (doseq [flag @followers*]
+      (async/offer! flag true))))
+
+
+(defn- commit!
+  [{:keys [state*] :as task} event cause]
+  (let [event (assoc event :time (java.time.Instant/now))]
+    (loop []
+      (let [was @state*
+            now (step was event cause)]
+        (cond
+          (nil? now)                       nil
+          (compare-and-set! state* was now) (do
+                                              (wake! task was now)
+                                              event)
+          :otherwise                       (recur))))))
 
 
 (defn event!
-  "Conditionally appends an event and publishes it to the task's channel.
-
-   With two arguments, appends when the root task is not terminal.
-
-   With `allow?`, the predicate is checked against the current
-   timeline as part of the same compare-and-set retry loop used to append the
-   event.
-
-   Returns the committed event, or nil when the event was rejected."
-  ([task event] (event! task event (constantly true)))
-  ([{:keys [ch* id timeline*]} event allow?]
-   (when-let [event (commit-event! timeline* id event allow?)]
-     (async/>!! ch* event)
-     event)))
+  "Gives `event`, a map with a `:type`, to every reducer of a running task and publishes
+   the snapshot that comes out. Returns the event as taken, or nil when the task is not
+   running. A reducer that throws publishes nothing: its exception leaves this call as an
+   `:error/reducer-failed`."
+  [task event]
+  (commit! task event nil))
 
 
 (defn progress!
-  "Records a progress event for a non-terminal task.
+  "Records progress on a running task.
 
    Progress is rounded and clamped to the range 0 through 100. `message` is
    optional human-readable status text."
@@ -144,165 +248,169 @@
    (progress! task progress nil))
 
   ([task progress message]
-   (event! task (task-event task :progress {:message message
-                                            :progress (->> progress
-                                                        (clamp 0 100)
-                                                        (round))}))))
+   (event! task {:type :progress :progress (percent progress) :message message})))
 
 
 (defn done!
-  "Records successful completion with `value` and closes live notifications."
+  "Ends a running task as :done with `value`."
   [task value]
-  (let [event (event! task (task-event task :done value))]
-    (async/close! (:ch* task))
-    event))
+  (event! task {:type :done :value value}))
 
 
 (defn error!
-  "Records failed completion with a Throwable and closes live notifications.
-
-   The event payload stores the error and a human-readable message."
+  "Ends a running task as :error. The snapshot gets the Throwable as data —
+   `{:message … :type … :data …}` — and `result!` throws the Throwable itself."
   ([task error] (error! task error "task failed"))
   ([task error message]
-   (let [event (event! task (task-event task :error {:error error :message message}))]
-     (async/close! (:ch* task))
-     event)))
+   (let [data (ex-data error)]
+     (commit! task
+              {:type  :error
+               :error (cond-> {:message (or (ex-message error) message)}
+                        (:type data) (assoc :type (:type data))
+                        data         (assoc :data data))}
+              error))))
+
+
+(defn result!
+  "The value of a task that ended :done; throws the body's own exception for one that
+   ended :error, and `:error/task-not-finished` for one that has not ended. Never waits."
+  [{:keys [state* name]}]
+  (let [{:keys [phase cause snapshot]} @state*]
+    (case phase
+      :done  (:value snapshot)
+      :error (throw cause)
+      (throw
+        (ex-info "Task has not finished"
+                 {:type :error/task-not-finished :task name :state phase})))))
+
+
+(defn snapshots
+  "A lazy seq of the task's snapshots: the current one, then each later one this reader
+   gets to see, ending with the final one. Each step blocks until there is something new.
+   A slow reader skips revisions, it never holds the task up.
+
+   Walk it, do not keep it: holding the head holds every snapshot seen. And walk it one
+   step at a time: `sequence`, `(dedupe coll)` and the like read ahead in chunks, which
+   here means waiting for snapshots that are yet to come."
+  [{:keys [state* followers*]}]
+  (let [flag (async/chan (async/dropping-buffer 1))
+        from (fn from [seen]
+               (lazy-seq
+                 (loop []
+                   (let [{:keys [phase snapshot]} @state*
+                         fresh? (not= seen (:revision snapshot))]
+                     (cond
+                       (contains? #{:done :error} phase) (do
+                                                           (swap! followers* disj flag)
+                                                           (when fresh? (list snapshot)))
+                       fresh?                            (cons snapshot (from (:revision snapshot)))
+                       :otherwise                        (do
+                                                           (async/<!! flag)
+                                                           (recur)))))))]
+    ;; flagged before the first read, so nothing lands in between unseen
+    (swap! followers* conj flag)
+    (from nil)))
+
+
+;; ── running ─────────────────────────────────────────────────────────────────
+
+(defn- claim! [{:keys [name] :as task}]
+  (when-not (event! task {:type :started})
+    (throw
+      (ex-info "Cannot run task that is already started"
+               {:type :error/task-running
+                :task name}))))
+
+
+(defn- execute! [{f :code :as task}]
+  (try
+    (done! task (f task))
+    (catch Throwable err
+      (error! task err))))
 
 
 (defn run!!
   "Claims and runs a cold task on the current thread.
 
-   Claims `:started` atomically. If the stored code returns normally, records
-   `:done`; if it throws, records `:error`. Throws `:error/task-running` when
-   another runner has already claimed or completed this task.
+   If the stored code returns normally the task ends :done; if it throws, the
+   task ends :error and this call still returns. Throws `:error/task-running`
+   when another runner has already claimed or completed this task.
 
-   Returns the task timeline after execution finishes."
-
-  [{f :code id :id name :name :as task}]
-  (if (event! task
-              (task-event task :started {})
-              #(nil? (timeline->last-of % id)))
-    (do
-      (try
-        (done! task (f task))
-        (catch Throwable err
-          (error! task err)))
-
-      (task->timeline task))
-
-    ;; nil on (event! ...)
-    (throw
-      (ex-info "Cannot run task that is already started"
-                {:type :error/task-running
-                 :task name}))))
+   Returns the task's final snapshot."
+  [task]
+  (claim! task)
+  (execute! task)
+  @task)
 
 
 (defn run!
   "Claims a cold task and runs its stored code on an async thread.
 
-   The `:started` claim occurs before this function returns, so competing starts
-   fail immediately with `:error/task-running`. Code completion or failure is
-   recorded as `:done` or `:error`.
+   The claim occurs before this function returns, so competing starts
+   fail immediately with `:error/task-running`.
 
    Returns the started task immediately."
-  [{f :code id :id name :name :as task}]
-  (if (event! task
-              (task-event task :started {})
-              #(nil? (timeline->last-of % id)))
-
-    (async/thread
-      (try
-        (done! task (f task))
-        (catch Throwable err
-          (error! task err))))
-
-    ;; nil on (event! ...)
-    (throw
-      (ex-info "Cannot run task that is already started"
-                {:type :error/task-running
-                 :task name})))
+  [task]
+  (claim! task)
+  (async/thread (execute! task))
   task)
 
 
-
-(defn take!!
-  "Blocks for the next live task notification, or nil after channel closure."
-  [task]
-  (async/<!! (:ch* task)))
+(defn- start-when-cold! [child]
+  (when (= :new (task->state child))
+    (try
+      (run! child)
+      (catch clojure.lang.ExceptionInfo e
+        ;; someone else got there first: follow theirs
+        (when-not (= :error/task-running (:type (ex-data e)))
+          (throw e))))))
 
 
 (defn join!!
   "Joins a child task into a running parent and blocks until the child ends.
 
-   The parent must already be running. If `child` is cold, this function starts
-   it; otherwise it consumes its existing or live events. Child events are
-   imported into the parent timeline and published as parent notifications.
-   When `target-%` is supplied, child progress is mapped into the parent's
-   remaining progress span.
+   A cold child is started; a running one is followed from where it stands; a
+   finished one is taken as it is. Each child snapshot this call gets to see
+   reaches the parent's reducers as one event:
+
+     {:type :join :step {:name :boot :progress-target 6} :child <the child's snapshot>}
+
+   `step` is the caller's to fill; `:name` defaults to the child's own. The
+   built-in progress reducer maps the child's progress onto the span up to
+   `:progress-target`.
 
    Throws when the parent is not running or when the child fails, allowing the
-   parent's runner to record its own failure and stop dependent work."
+   parent's runner to record its own failure and stop dependent work. A child's
+   failure is thrown as `:error/child-error` under the child's own message, with
+   the step and the child's error as data, so the reason survives any depth."
   ([task child]
    (join!! task child nil))
 
-  ([{task-name :name :as task} child target-%]
-   (let [start-% (timeline->progress (task->timeline task))
-         scale   (fn [p-%]
-                    (+ start-%
-                       (* (- target-% start-%)
-                          (/ p-% 100))))
-
-         dispatch! (fn [{:keys [type path], {c% :progress, msg :message} :payload, :as evt}]
-                     (let [evt-with-merged-path (assoc evt :path (into [task-name] path))]
-
-                       ;; merge child event
-                       (event! task evt-with-merged-path)
-
-                       ;; propagate child errors
-                       (when (= type :error)
-                         (throw
-                           (ex-info "Child task failed"
-                                    {:type        :error/child-error
-                                     :child-error (:payload evt)})))
-
-                       ;; progress
-                       (when target-%
-                         (when (= type :progress)
-                           (progress! task (scale c%) msg))
-
-                         (when (= type :done)
-                           (progress! task target-% "done")))))]
-
+  ([task child step]
+   (let [step (merge {:name (:name child)} step)]
 
      (when-not (= :running (task->state task))
        (throw
          (ex-info "Cannot join child into a task that is not running"
-                  {:type :error/task-not-running :task task-name})))
+                  {:type :error/task-not-running :task (:name task)})))
 
-     (when (= :new (task->state child))
-       (run! child))
+     (start-when-cold! child)
 
-     (loop [taken 0]
-       (let [timeline (task->timeline child)
-             [nxt]    (drop taken timeline)
-             done     (->  timeline
-                        (timeline->last-of (:id child))
-                        (terminal-event?))]
+     (doseq [snapshot (snapshots child)]
+       (event! task {:type :join :step step :child snapshot}))
 
-         (cond
-           nxt        (do ;; dispatch! and take next
-                        (dispatch! nxt)
-                        (recur (inc taken)))
-
-            ;; wait for more events
-           (not done) (when (take!! child) ;; just in case to prevent infi loop, if ch closed without teminal event
-                          (recur taken))
-
-           :otherwise  nil))))))
+     (when (= :error (task->state child))
+       (let [child-error (:error @child)]
+         (throw
+           (ex-info (or (:message child-error) "Child task failed")
+                    {:type        :error/child-error
+                     :step        step
+                     :child-error child-error}
+                    (:cause @(:state* child)))))))))
 
 
 (defn ->task
- "Creates a cold task named `name` with stored execution function `f`.
+  "Creates a cold task named `name` with stored execution function `f`.
 
    `name` should be a keyword, for example:
 
@@ -310,11 +418,16 @@
    - `:partition`
    - `:write-root`
 
-   Construction does not execute `f` or add lifecycle events. Start the task
-   once with `run!` or `run!!`, or pass it as a cold child to `join!!`."
+   Construction does not execute `f`. Start the task once with `run!` or
+   `run!!`, or pass it as a cold child to `join!!`."
   [name f]
-  (->UjimaTask (swap! next-id* inc)
-               name
-               (async/chan (async/sliding-buffer 128))
-               (atom [])
-               f))
+  (let [id (swap! next-id* inc)]
+    (->UjimaTask id
+                 name
+                 f
+                 (atom {:phase    :new
+                        :cause    nil
+                        :reducers (update-vals built-in first)
+                        :snapshot (merge {:id id :name name :revision 0}
+                                         (update-vals built-in second))})
+                 (atom #{}))))

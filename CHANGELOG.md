@@ -21,6 +21,12 @@ version truth; branch names and build labels may disagree.
   page did that once a minute, and could break an update installed from outside the Console.
 - An image is built with the same apt package versions every time, not the ones the archives
   hold that day. Images built since 11 December had a newer Mesa on which Godot did not start.
+- The progress of an install no longer jumps to the end of a stage when a step inside that
+  stage finishes.
+- A failed install shows the reason of the step that failed. The Console showed "Child task
+  failed" followed by a dump of the error.
+- A Console action sent to several computers reports each of them when sending to one fails.
+  The others stayed "pending" forever.
 
 ## [0.6.1] - 2026-12-03
 

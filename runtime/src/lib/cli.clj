@@ -43,8 +43,7 @@
   (:require
     [babashka.cli :as cli]
     [clojure.string :as str]
-    [lib.task :as task]
-    [lib.task.timeline :as timeline]))
+    [lib.task :as task]))
 
 ;; ----------------------------------------------------------------------------
 ;; Errors
@@ -272,55 +271,59 @@
 ;; to the terminal on a single updating line.
 ;; ----------------------------------------------------------------------------
 
+(defn- said
+  "What a snapshot says of its progress, without the join's own bookkeeping."
+  [snapshot]
+  (select-keys (:progress snapshot) [:progress :message]))
+
+
+(defn- changes
+  "COLL without a repeat of what came just before. One at a time: `dedupe` reads ahead in
+   chunks, and each step of a task's snapshots waits for the task."
+  [coll]
+  (lazy-seq
+    (when-let [s (seq coll)]
+      (let [x (first s)]
+        (cons x (changes (drop-while #(= x %) (rest s))))))))
+
+
 (defn run-and-display!
   "Runs a cold task and renders its progress on a single updating terminal line.
    Returns the task's :done value, or re-throws its :error."
   [t]
   (task/run! t)
-  (loop []
-    (when-let [{:keys [type payload]} (task/take!! t)]
-      (when (= :progress type)
-        (print (format "\r%-16s %3d%%  %-24s"
-                       (str (:name t))
-                       (int (:progress payload))
-                       (or (:message payload) "")))
-        (flush))
-      (recur)))
+  (doseq [{:keys [progress message]} (changes (map said (task/snapshots t)))]
+    (print (format "\r%-16s %3d%%  %-24s"
+                   (str (:name t))
+                   (int progress)
+                   (or message "")))
+    (flush))
   (println)
-  (let [tl (task/task->timeline t)]
-    (if (= :error (timeline/timeline->state tl))
-      (throw (:error (:payload (timeline/timeline->last-of-type tl (:id t) :error))))
-      (:payload (timeline/timeline->last-of-type tl (:id t) :done)))))
+  (task/result! t))
 
-(defn- event->line
-  "One event as plain data — no Throwables, which no reader could take."
-  [{:keys [type path payload]}]
-  (case type
-    :progress {:type :progress :path path
-               :progress (:progress payload) :message (:message payload)}
-    :error    (let [e (:error payload)]
-                {:type :error :path path
-                 :message (or (ex-message e) (:message payload))
-                 :data    (ex-data e)})
-    :done     {:type :done :path path :value payload}
-    {:type type :path path}))
+
+(defn- snapshot->line
+  "A snapshot as the one event it stands for — plain data, no Throwables."
+  [{:keys [name status value error] :as snapshot}]
+  (let [{:keys [progress message] :as said} (said snapshot)]
+    (case status
+      :done  {:type :done :path [name] :value value}
+      :error {:type :error :path [name] :message (:message error) :data (:data error)}
+      (if (= {:progress 0 :message nil} said)
+        {:type :started :path [name]}
+        {:type :progress :path [name] :progress progress :message message}))))
 
 
 (defn run-and-stream!
-  "Runs a cold task, printing its ROOT events as EDN lines for a program reading stdout —
-   a joined child's progress arrives there already scaled. Returns :done, rethrows :error."
+  "Runs a cold task, printing what it comes to as EDN lines for a program reading stdout:
+   its progress as it moves — a joined child's arrives there already scaled — then the one
+   line it ends on. Returns :done, rethrows :error."
   [t]
   (task/run! t)
-  (loop []
-    (when-let [evt (task/take!! t)]
-      (when (= (:id evt) (:id t))
-        (prn (event->line evt))
-        (flush))
-      (recur)))
-  (let [tl (task/task->timeline t)]
-    (if (= :error (timeline/timeline->state tl))
-      (throw (:error (:payload (timeline/timeline->last-of-type tl (:id t) :error))))
-      (:payload (timeline/timeline->last-of-type tl (:id t) :done)))))
+  (doseq [line (changes (map snapshot->line (task/snapshots t)))]
+    (prn line)
+    (flush))
+  (task/result! t))
 
 ;; ----------------------------------------------------------------------------
 ;; Public API

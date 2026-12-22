@@ -5,7 +5,7 @@
    No verb takes a slot — it is always the other one. The host CLI picks slots because it
    works on a card in a reader; a machine upgrading itself never should.
 
-   Long verbs return cold flows and print nothing: progress is timeline events, so the same
+   Long verbs return cold flows and print nothing: progress is the task's snapshot, so the same
    call renders on a terminal, streams to the setup button, or runs headless."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]

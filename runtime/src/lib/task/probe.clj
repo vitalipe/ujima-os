@@ -8,19 +8,15 @@
      (probe->state p)         ; => :running — :new until the first run
      (probe->task p)          ; the attempt, for the task API"
   (:refer-clojure :exclude [run!])
-  (:require [lib.task          :as task]
-            [lib.task.timeline :as timeline]))
+  (:require [lib.task :as task]))
 
 
 (defn- state-of [attempt] (some-> attempt task/task->state))
 
-(defn- result-of [attempt]
-  (:payload (timeline/timeline->last-of (task/task->timeline attempt) (:id attempt))))
-
 (defn- answer
   "LAST, or the current attempt's answer when it has one."
   [{:keys [attempt last]}]
-  (if (= :done (state-of attempt)) (result-of attempt) last))
+  (if (= :done (state-of attempt)) (:value @attempt) last))
 
 
 (defrecord Probe [maker state*]   ; state* = {:attempt t :last v}
@@ -59,6 +55,6 @@
   (task/run! (attempt! p args)))
 
 (defn run!!
-  "Make an attempt from ARGS and run it on this thread. Returns its timeline."
+  "Make an attempt from ARGS and run it on this thread. Returns its final snapshot."
   [p & args]
   (task/run!! (attempt! p args)))

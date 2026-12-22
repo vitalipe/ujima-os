@@ -4,7 +4,8 @@
             [clojure.test :refer [deftest is testing]]
             [lib.shell :refer [$ $! sh!]]
             [lib.task :as task]
-            [lib.task.timeline :as timeline]
+            [lib.task.flow :refer [flow]]
+            [ujima.linux.disk :as disk]
             [ujima.pack :as pack]))
 
 
@@ -22,10 +23,8 @@
 (defn- run!!
   "The flow's :done value, or its error thrown."
   [flow]
-  (let [tl (task/run!! flow)]
-    (if (= :done (timeline/timeline->state tl))
-      (:payload (timeline/timeline->last-of-type tl (:id flow) :done))
-      (throw (:error (:payload (timeline/timeline->last-of-type tl (:id flow) :error)))))))
+  (task/run!! flow)
+  (task/result! flow))
 
 
 (defn- noise! [path bytes]
@@ -148,3 +147,39 @@
       (is (nil? (pack/manifest old)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"old format"
                             (pack/check-head! old))))))
+
+
+
+;; the install's own order, with the disk faked: the writes and the read-backs are flows
+;; that only say they ran, and the second read-back fails so the flow stops before fsck
+
+(deftest unpack-writes-both-images-before-it-reads-either-back
+  (let [calls (atom [])
+        seen  (atom nil)]
+    (with-redefs [pack/check-head!             (constantly true)
+                  pack/manifest                (constantly {:boot {:bytes 10} :root {:bytes 20}})
+                  disk/require-block-device!   (constantly nil)
+                  disk/partition->info         (constantly {:size-bytes 100})
+                  pack/unpack-to-partition!    (fn [_ image partition]
+                                                 (flow :unpack-to-partition
+                                                   (swap! calls conj [:write image partition])
+                                                   (str (name image) "-hash")))
+                  pack/check-partition!        (fn [image partition bytes written]
+                                                 (flow :check-partition
+                                                   (swap! calls conj [:check image partition bytes written])
+                                                   (when (= :root image)
+                                                     (throw (ex-info "stop here" {:image image})))))]
+      (let [unpack (pack/unpack! "a.pack" "/dev/boot" "/dev/root")]
+        (task/run!! unpack)
+        (reset! seen @unpack)))
+
+    (is (= [[:write :boot "/dev/boot"]
+            [:write :root "/dev/root"]
+            [:check :boot "/dev/boot" 10 "boot-hash"]
+            [:check :root "/dev/root" 20 "root-hash"]]
+           @calls)
+        "each read-back gets the hash its own write gave")
+    (is (= :error (:status @seen)))
+    (is (= {:name :root-check :progress-target 85} (get-in @seen [:error :data :step])))
+    (is (= "stop here" (get-in @seen [:error :data :child-error :message])))
+    (is (= 65 (get-in @seen [:progress :progress])) "the boot read-back earned its 65, the root one nothing")))

@@ -20,7 +20,6 @@
 
             [lib.shell  :refer [$!]]
             [lib.task   :as task]
-            [lib.task.timeline :as timeline]
             [ujima.pack :as pack]))
 
 
@@ -58,13 +57,13 @@
       ($! mke2fs -q -t "ext4" -d [root-tree] -F [root-image] [root-size])
 
       ;; frozen :packed-at; the slice entries are computed, so they stay honest
-      (let [timeline (task/run!! (pack/write! {:boot      boot-image
+      (let [snapshot (task/run!! (pack/write! {:boot      boot-image
                                                :root      root-image
                                                :image     image-facts
                                                :packed-at "2026-01-01T00:00:00Z"}
                                               path))]
-        (when-not (= :done (timeline/timeline->state timeline))
-          (throw (ex-info "fixture pack was not written" {:timeline timeline}))))))
+        (when-not (= :done (:status snapshot))
+          (throw (ex-info "fixture pack was not written" {:error (:error snapshot)}))))))
   path)
 
 

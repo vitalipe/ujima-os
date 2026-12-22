@@ -5,7 +5,7 @@
             [babashka.fs :as fs]
 
             [lib.io :refer [slurp-edn spit-edn!]]
-            [lib.task.flow :refer [flow <step! <join! <value-of]]
+            [lib.task.flow :refer [flow <step! <join!]]
 
             [lib.shell              :refer [$ result-or-fail!]]
             [ujima.linux.sudo       :refer [sudo$ sudo$! with-sudo]]
@@ -450,17 +450,17 @@
                            :image-bytes need
                            :partition-bytes have})))))))
 
-     (let [mf (manifest ujima-pack-path)]
-       (<join! 6  :boot (unpack-to-partition! ujima-pack-path :boot boot-partition-path))
-       (<join! 64 :root (unpack-to-partition! ujima-pack-path :root root-partition-path))
+     (let [mf   (manifest ujima-pack-path)
+           boot (<join! 6  :boot (unpack-to-partition! ujima-pack-path :boot boot-partition-path))
+           root (<join! 64 :root (unpack-to-partition! ujima-pack-path :root root-partition-path))]
 
        ;; read back once both are written: writing root must not have cost boot anything
        (<join! 65 :boot-check (check-partition! :boot boot-partition-path
                                                 (get-in mf [:boot :bytes])
-                                                (<value-of :boot)))
+                                                (:value @boot)))
        (<join! 85 :root-check (check-partition! :root root-partition-path
                                                 (get-in mf [:root :bytes])
-                                                (<value-of :root)))
+                                                (:value @root)))
 
        (<step! 97 :verify
          (progress! 0 "fsck + grow the root fs")

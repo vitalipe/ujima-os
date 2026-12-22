@@ -11,7 +11,6 @@
             [ujima.linux.disk.mount :refer [with-mounted-vfat with-mounted-ext4]]
             [lib.shell :refer [$! require-root!]]
             [lib.task :as task]
-            [lib.task.timeline :as timeline]
             [ujima.device.ab.autoboot.bootfiles :as autoboot]
             [ujima.device.ab.autoboot :refer [->disk]]
             [ujima.device.ab.autoboot.partitions :as rpi-partitions]))
@@ -136,7 +135,7 @@
 
 (defn test-write-layout! [disk* device]
   (assert= "Layout flow should finish :done"
-           :done (timeline/timeline->state (task/run!! (ab/write-ujima-layout! disk*))))
+           :done (:status (task/run!! (ab/write-ujima-layout! disk*))))
   (let [info (require-disk-info! disk*)]
     (assert-layout! info device)
     (assert-empty-slot! info :a)
@@ -191,8 +190,7 @@
 (defn test-install! [disk* pack-file slot expected-installed-slots]
   (let [expected-metadata (pack/manifest pack-file)]
     (assert= "Install flow should finish :done"
-             :done (timeline/timeline->state
-                     (task/run!! (ab/install-into-slot! disk* pack-file slot))))
+             :done (:status (task/run!! (ab/install-into-slot! disk* pack-file slot))))
     (let [info (require-disk-info! disk*)]
       (doseq [installed-slot expected-installed-slots]
         (assert-installed-slot! info installed-slot expected-metadata)
