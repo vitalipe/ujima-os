@@ -34,14 +34,14 @@
               {:ok true})]
     (is (task/task? t) "the handle: nothing else holds it")
     (is (true? @ran))
-    (is (= :done (:status @t)))
+    (is (= :done (:state @t)))
     (is (= {:ok true} (task/result! t)))))
 
 
 (deftest flow!-records-a-failing-body-and-keeps-its-exception
   (let [boom (ex-info "boom" {:x 1})
         t    (flow! :install (throw boom))]
-    (is (= :error (:status @t)))
+    (is (= :error (:state @t)))
     (is (= {:message "boom" :data {:x 1}} (:error @t)))
     (is (identical? boom (try (task/result! t) (catch Throwable e e))))))
 
@@ -56,7 +56,7 @@
     (is (= [{:progress 10 :message nil}
             {:progress 40 :message "partitioned"}]
            @seen))
-    (is (= :done (:status @t)))))
+    (is (= :done (:state @t)))))
 
 
 (deftest error!-with-type-and-message-fails-the-flow-with-structured-data
@@ -114,7 +114,7 @@
                     (swap! names conj (:name task*))))
                 (swap! names conj (:name task*)))]
     (is (= [:install :partition :table :install] @names))
-    (is (= :done (:status @t)))))
+    (is (= :done (:state @t)))))
 
 
 (deftest a-join's-name-and-target-reach-the-parent-as-its-opts
@@ -148,7 +148,7 @@
         t     (flow! :install
                 (progress! 10 "before")
                 (<join! 60 :boot child))]
-    (is (= :error (:status @t)))
+    (is (= :error (:state @t)))
     (is (= {:progress 35 :message "half written"} (:progress @t)) "where the child left it")
     (is (= (:error @child) (:error @t)) "the same error, as data")
     (is (identical? boom (try (task/result! t) (catch Throwable e e))) "and the very same exception")))
@@ -160,7 +160,7 @@
               (<join! 100 (flow :read (throw (ex-info "no answer" {}))))
               (catch clojure.lang.ExceptionInfo e
                 (ex-message e))))]
-    (is (= :done (:status @t)))
+    (is (= :done (:state @t)))
     (is (= "no answer" (task/result! t)))))
 
 
@@ -185,6 +185,6 @@
                   (<join! 65 :boot-check (check "boot" (:value @boot)))
                   (<join! 85 :root-check (check "root" (:value @root))))
                 nil)]
-    (is (= :done (:status @t)))
+    (is (= :done (:state @t)))
     (is (= [[:write "boot"] [:write "root"] [:check "boot" "boot-hash"] [:check "root" "root-hash"]]
            @order))))

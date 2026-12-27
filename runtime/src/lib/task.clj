@@ -9,16 +9,21 @@
      (def t (-> (->task :fetch f)
                 (with-reducer :seen (fn [n _] (inc n)) 0)))
      (start! t)       ; the body runs on a thread of its own
-     @t               ; => {:id 7 :name :fetch :status :running
+     @t               ; => {:id 7 :name :fetch :state :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
      (join!! t)       ; waits for the end, gives the final snapshot
      (result! t)      ; the value, or the body's exception thrown again
 
-   A reducer is `(fn [slot-value event])`. The built-in slots are `:status`,
+   A reducer is `(fn [slot-value event])`. The built-in slots are `:state`,
    `:value`, `:error`, `:progress`, `:started-at` and `:finished-at`; a reducer
-   added on one of them replaces it. Only the start claim and the terminal gate
-   live outside the reducers."
+   added on one of them replaces it.
+
+   A task is a state machine and `:state` is its state, a slot like the others:
+   `:new` until the start, then `:running`, then `:done` or `:error`. What a task
+   accepts is read from that slot. A `:new` task takes only its start; `:done`
+   and `:error` take nothing; any other state takes every event. A reducer put
+   on `:state` may add states of its own and must still reach an end."
 
   (:require [clojure.core.async :as async]))
 
@@ -36,12 +41,12 @@
 
 ;; ── the built-in reducers ───────────────────────────────────────────────────
 
-(defn- status [status {:keys [type]}]
+(defn- state [state {:keys [type]}]
   (case type
     :started :running
     :done    :done
     :error   :error
-    status))
+    state))
 
 
 (defn- value [value event]
@@ -62,10 +67,10 @@
 
 (defn- child-progress
   "SLOT with the child's own 0–100 mapped onto SPAN, the stretch from `:from` to `:target`."
-  [slot {:keys [from target]} {:keys [status] {child-% :progress message :message} :progress}]
+  [slot {:keys [from target]} {:keys [state] {child-% :progress message :message} :progress}]
   (cond
-    (nil? target)    slot
-    (= :done status) {:progress (percent target) :message "done"}
+    (nil? target)   slot
+    (= :done state) {:progress (percent target) :message "done"}
 
     ;; a child that has said nothing yet leaves the message alone
     (or (pos? child-%) message)
@@ -95,7 +100,7 @@
 (defn- built-in
   "The reducers every task starts with: slot -> [reducer initial-value]."
   []
-  {:status      [status :new]
+  {:state       [state :new]
    :value       [value nil]
    :error       [error nil]
    :progress    [(progress) {:progress 0 :message nil}]
@@ -109,8 +114,7 @@
   "The state a task starts from: the built-in reducers, with the task's own over them."
   [{:keys [id name reducers]}]
   (let [reducers (merge (built-in) reducers)]
-    {:phase    :new
-     :cause    nil
+    {:cause    nil
      :reducers (update-vals reducers first)
      :snapshot (merge {:id id :name name}
                       (update-vals reducers second))}))
@@ -122,7 +126,7 @@
                       name        ;; task name keyword
                       code        ;; (fn [task]), the body
                       reducers    ;; slot -> [reducer initial-value], the ones added to it
-                      state*      ;; {:phase :reducers :snapshot :cause} once started; also the lock
+                      state*      ;; {:reducers :snapshot :cause} once started; also the lock
                       followers*] ;; the wake-up flags of whoever reads `snapshots`
   clojure.lang.IDeref
   (deref [this] (:snapshot (or @state* (cold-state this)))))
@@ -135,9 +139,9 @@
 
 
 (defn task->state
-  "The task's lifecycle state: :new, :running, :done or :error."
-  [{:keys [state*]}]
-  (:phase @state* :new))
+  "The task's state, as its `:state` slot has it: :new, :running, :done or :error."
+  [task]
+  (:state @task))
 
 
 (defn finished?
@@ -208,18 +212,24 @@
       reducers)))
 
 
+(defn- takes?
+  "Whether a task in STATE takes an event of TYPE: a new one only its start, an ended one
+   nothing, any other state everything else."
+  [state type]
+  (if (= :started type)
+    (= :new state)
+    (not (contains? #{:new :done :error} state))))
+
+
 (defn- step
-  "STATE after EVENT, nil when the gate refuses it: only a cold state starts, only a running
-   one takes anything else."
-  [{:keys [phase reducers snapshot] :as state} event cause]
-  (let [type (:type event)]
-    (when (= phase (if (= :started type) :new :running))
-      (let [slots (reduced-slots reducers snapshot event cause)]
-        (assoc state
-               :phase    (case type :started :running, :done :done, :error :error, phase)
-               :cause    cause
-               ;; the same object when nothing changed: that is how a reader knows
-               :snapshot (if (= slots snapshot) snapshot slots))))))
+  "LIVE after EVENT, nil when the task's state refuses it."
+  [{:keys [reducers snapshot] :as live} event cause]
+  (when (takes? (:state snapshot) (:type event))
+    (let [slots (reduced-slots reducers snapshot event cause)]
+      (assoc live
+             :cause    cause
+             ;; the same object when nothing changed: that is how a reader knows
+             :snapshot (if (= slots snapshot) snapshot slots)))))
 
 
 (defn- wake!
@@ -227,7 +237,7 @@
    lets them all go."
   [{:keys [followers*]} was now]
   (cond
-    (contains? #{:done :error} (:phase now))
+    (contains? #{:done :error} (:state (:snapshot now)))
     (doseq [flag (first (reset-vals! followers* #{}))]
       (async/close! flag))
 
@@ -299,13 +309,13 @@
   "The value of a task that ended :done; throws the body's own exception for one that
    ended :error, and `:error/task-not-finished` for one that has not ended. Never waits."
   [{:keys [state* name] :as task}]
-  (let [{:keys [phase cause snapshot]} @state*]
-    (case (task->state task)
-      :done  (:value snapshot)
-      :error (throw cause)
+  (let [{:keys [state value]} @task]
+    (case state
+      :done  value
+      :error (throw (:cause @state*))
       (throw
         (ex-info "Task has not finished"
-                 {:type :error/task-not-finished :task name :state (or phase :new)})))))
+                 {:type :error/task-not-finished :task name :state state})))))
 
 
 (defn snapshots
@@ -313,7 +323,7 @@
    this reader gets to see, ending with the final one.
 
      (run! println (snapshots t))
-     (run! println (eduction (map :status) (dedupe) (snapshots t)))
+     (run! println (eduction (map :state) (dedupe) (snapshots t)))
 
    Every reduce is a reader of its own and holds its thread until the task ends or the
    reducing function returns a `reduced`. A slow reader skips snapshots, it never holds
@@ -332,13 +342,13 @@
         (try
           (loop [acc  init
                  seen nil]
-            (let [{:keys [phase snapshot]} @state*
+            (let [{:keys [snapshot]} @state*
                   acc (if (identical? seen snapshot)
                         acc
                         (f acc snapshot))]
               (cond
                 (reduced? acc)                    @acc
-                (contains? #{:done :error} phase) acc
+                (contains? #{:done :error} (:state snapshot)) acc
                 :otherwise                        (do
                                                     (async/<!! flag)
                                                     (recur acc snapshot)))))
@@ -415,7 +425,7 @@
    (join!! task child nil))
 
   ([task child opts]
-   (when-not (= :running (task->state task))
+   (when-not (takes? (task->state task) :join)
      (throw
        (ex-info "Cannot join child into a task that is not running"
                 {:type :error/task-not-running :task (:name task)})))

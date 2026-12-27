@@ -179,7 +179,7 @@
             [:check :root "/dev/root" 20 "root-hash"]]
            @calls)
         "each read-back gets the hash its own write gave")
-    (is (= :error (:status @seen)))
+    (is (= :error (:state @seen)))
     (is (= {:message "stop here" :data {:image :root}} (:error @seen))
         "the read-back's own error, as the unpack's")
     (is (= 65 (get-in @seen [:progress :progress])) "the boot read-back earned its 65, the root one nothing")))

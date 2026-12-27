@@ -62,7 +62,7 @@
                                                :image     image-facts
                                                :packed-at "2026-01-01T00:00:00Z"}
                                               path))]
-        (when-not (= :done (:status snapshot))
+        (when-not (= :done (:state snapshot))
           (throw (ex-info "fixture pack was not written" {:error (:error snapshot)}))))))
   path)
 

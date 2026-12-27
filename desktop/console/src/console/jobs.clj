@@ -106,14 +106,14 @@
 
 
 (defn- job-view [{:keys [task verb targets app local]}]
-  (let [{:keys [replies status]} @task
+  (let [{:keys [replies state]} @task
         data    (into {} (keep (fn [[peer reply]]
                                  (when-let [d (reply-data reply)] [peer d])))
                       replies)]
     (cond-> {:job      (:id task)
              :verb     verb
              :app      app
-             :finished (contains? #{:done :error} status)
+             :finished (contains? #{:done :error} state)
              :peers    (into {}
                              (map (fn [id]
                                     [id (if-let [reply (get replies id)]

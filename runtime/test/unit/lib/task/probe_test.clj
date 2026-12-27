@@ -20,7 +20,7 @@
     (is (nil? @p))
     (is (= [] @asked) "made, not run")
 
-    (is (= :done (:status (task/join!! (probe/start! p 1)))) "start! gives the attempt, a task to join")
+    (is (= :done (:state (task/join!! (probe/start! p 1)))) "start! gives the attempt, a task to join")
     (is (= :done (probe/probe->state p)))
     (is (= 10 @p))
     (is (task/finished? (probe/probe->task p)) "the attempt is a task")
