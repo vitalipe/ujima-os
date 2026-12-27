@@ -110,7 +110,7 @@
                (log/warn "circle: could not read a peer"
                          {:id    id
                           :host  (:host args)
-                          :error (or (get-in (ex-data e) [:child-error :message]) (ex-message e))})))
+                          :error (ex-message e)})))
 
         (try (locking lock (act!) (project!))
              (catch Throwable e
