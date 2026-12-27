@@ -1,8 +1,8 @@
 (ns lib.task.flow
   "Macros for constructing task programs and joining nested steps.
 
-   `flow` creates a cold task, while `flow!` constructs and synchronously runs
-   a root task. Nested steps remain cold until joined by their parent."
+   `flow` creates a cold task, while `flow!` constructs a root task and waits
+   for it to end. Nested steps remain cold until joined by their parent."
   (:require [lib.task :as task]))
 
 
@@ -21,8 +21,8 @@
    - progress!
    - error!
 
-   Construction does not run `body`. Start a root task with `task/run!` or
-   `task/run!!`; nested child tasks should be created with `<step!`, and
+   Construction does not run `body`. Start a root task with `task/start!` or
+   `task/join!!`; nested child tasks should be created with `<step!`, and
    existing external tasks should be joined with `<join!`."
   [name & body]
   `(task/->task
@@ -44,12 +44,33 @@
 
 
 (defmacro flow!
-  "Creates a root flow and runs it synchronously with `task/run!!`.
+  "Creates a root flow and waits for it to end with `task/join!!`.
 
    Returns the finished task: `@` reads its snapshot, `task/result!` its value."
   [name & body]
   `(doto (flow ~name ~@body)
-     (task/run!!)))
+     (task/join!!)))
+
+
+(defn join-step!
+  "What `<join!` expands to: joins `child` into `task` under `step` and returns it. A
+   child that failed is thrown as `:error/child-error` under its own message, with the
+   step and its error as data and its exception as the cause, so the reason survives
+   any depth."
+  [task child step]
+  (let [step (merge {:name (:name child)} step)]
+    (task/join!! task child step)
+    (try
+      (task/result! child)
+      (catch Throwable cause
+        (let [child-error (:error @child)]
+          (throw
+            (ex-info (or (:message child-error) "Child task failed")
+                     {:type        :error/child-error
+                      :step        step
+                      :child-error child-error}
+                     cause)))))
+    child))
 
 
 (defmacro <join!
@@ -59,18 +80,14 @@
    it completes successfully. The child may be cold; `task/join!!` starts it
    when necessary. With `name`, the parent's reducers see the join under that
    name, and so does a failure. Returns the child task: `(:value @child)` is
-   what it finished with.
+   what it finished with. A child that failed fails the flow: see `join-step!`.
 
    Must be used inside flow or flow!."
   ([target-progress child-expr]
-   `(let [child# ~child-expr]
-      (task/join!! ~'task* child# {:progress-target ~target-progress})
-      child#))
+   `(join-step! ~'task* ~child-expr {:progress-target ~target-progress}))
 
   ([target-progress name child-expr]
-   `(let [child# ~child-expr]
-      (task/join!! ~'task* child# {:name ~name :progress-target ~target-progress})
-      child#)))
+   `(join-step! ~'task* ~child-expr {:name ~name :progress-target ~target-progress})))
 
 
 (defmacro <step!

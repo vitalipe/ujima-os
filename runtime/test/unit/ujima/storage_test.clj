@@ -83,20 +83,20 @@
 
   (let [cold (flow :t 1)]
     (is (= :mounting (task->state cold))
-        "a task exists = in flight. run!! claims on the spawned thread, so a second event
+        "a task exists = in flight. It is claimed on the spawned thread, so a second event
          landing in that window must NOT see the one state that starts a mount"))
 
-  (let [done (doto (flow :t {:mount "/x" :tokens []}) (task/run!!))]
+  (let [done (doto (flow :t {:mount "/x" :tokens []}) (task/join!!))]
     (is (= :mounted (task->state done))))
 
-  (let [boom (doto (flow :t (throw (ex-info "mount: no such device" {}))) (task/run!!))]
+  (let [boom (doto (flow :t (throw (ex-info "mount: no such device" {}))) (task/join!!))]
     (is (= :invalid (task->state boom)))))
 
 
 (deftest a-mounted-entry-carries-the-task-result
   (let [facts {:uuid "U" :disk "sda" :fstype "vfat"}
         t     (doto (flow :t {:mount "/ujima/run/storage/U" :tokens {:circle/secret {:key "abc"}}})
-                (task/run!!))]
+                (task/join!!))]
     (is (= {:uuid "U" :disk "sda" :fstype "vfat" :kind :usb :name "U" :state :mounted
             :mount "/ujima/run/storage/U" :tokens {:circle/secret {:key "abc"}}}
            (->entry (assoc facts :kind :usb :name "U") t)))))
@@ -104,7 +104,7 @@
 
 (deftest an-invalid-entry-carries-why
   (let [t (doto (flow :t (throw (ex-info "mount: unknown filesystem type 'exfat'" {})))
-            (task/run!!))
+            (task/join!!))
         e (->entry {:uuid "U" :kind :usb :name "U"} t)]
     (is (= :invalid (:state e)))
     (is (= "mount: unknown filesystem type 'exfat'" (:reason e))

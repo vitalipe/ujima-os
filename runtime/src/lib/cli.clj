@@ -281,7 +281,7 @@
   "Runs a cold task and renders its progress on a single updating terminal line.
    Returns the task's :done value, or re-throws its :error."
   [t]
-  (task/run! t)
+  (task/start! t)
   (run! (fn [{:keys [progress message]}]
           (print (format "\r%-16s %3d%%  %-24s"
                          (str (:name t))
@@ -310,7 +310,7 @@
    its progress as it moves — a joined child's arrives there already scaled — then the one
    line it ends on. Returns :done, rethrows :error."
   [t]
-  (task/run! t)
+  (task/start! t)
   (run! (fn [line]
           (prn line)
           (flush))

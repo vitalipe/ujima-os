@@ -20,10 +20,10 @@
 (def ^:private root-bytes 3500000)
 
 
-(defn- run!!
+(defn- result-of!!
   "The flow's :done value, or its error thrown."
   [flow]
-  (task/run!! flow)
+  (task/join!! flow)
   (task/result! flow))
 
 
@@ -40,7 +40,7 @@
     (noise! (fs/path dir "boot.img") boot-bytes)
     (noise! (fs/path dir "root.img") root-bytes)
     (let [path (str (fs/path dir "t.pack"))]
-      (run!! (pack/write! {:boot        (fs/path dir "boot.img")
+      (result-of!! (pack/write! {:boot        (fs/path dir "boot.img")
                            :root        (fs/path dir "root.img")
                            :image       image-facts
                            :slice-bytes slice}
@@ -73,7 +73,7 @@
         (is (= root-bytes (get-in mf [:root :bytes])))
         (is (= [1 4] (mapv #(count (get-in mf [% :slices])) [:boot :root])))
         (is (true? (pack/check-head! path)))
-        (is (= {:slices 5} (run!! (pack/validate! path))))
+        (is (= {:slices 5} (result-of!! (pack/validate! path))))
 
         (testing "plain zstd reads the two images back to back, past the head"
           (is (= (sh-sha256 "cat \"$0\" \"$1\"" (fs/path dir "boot.img") (fs/path dir "root.img"))
@@ -132,7 +132,7 @@
     (fn [_ path]
       (flip-byte! path (- (fs/size path) 10))
       (is (true? (pack/check-head! path)))
-      (let [e (try (run!! (pack/validate! path)) nil
+      (let [e (try (result-of!! (pack/validate! path)) nil
                    (catch clojure.lang.ExceptionInfo e e))]
         (is (= "Pack slice checksum mismatch" (ex-message e)))
         (is (= {:image :root :slice 3} (select-keys (ex-data e) [:image :slice]))
@@ -170,7 +170,7 @@
                                                    (when (= :root image)
                                                      (throw (ex-info "stop here" {:image image})))))]
       (let [unpack (pack/unpack! "a.pack" "/dev/boot" "/dev/root")]
-        (task/run!! unpack)
+        (task/join!! unpack)
         (reset! seen @unpack)))
 
     (is (= [[:write :boot "/dev/boot"]

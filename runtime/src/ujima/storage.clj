@@ -169,9 +169,9 @@
   "T runs off the lock; the pass after it runs under it — act! releases the point if the
    stick left meanwhile."
   [t about]
-  (task/run!
+  (task/start!
     (flow :storage/land
-      (task/run!! t)
+      (task/join!! t)
       (try (handle-event! {:type :storage/landed})
            (catch Throwable e
              (log/error "storage: the pass after a mount failed" (assoc about :error (ex-message e))))))))

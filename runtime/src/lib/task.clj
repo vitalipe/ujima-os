@@ -1,16 +1,18 @@
 (ns lib.task
   "Observable, single-start tasks for process-like operations.
 
-   A task is created cold with its code function and is started once by `run!`
-   or `run!!`. It keeps no history: every event runs each reducer on its own
-   slot, and the new snapshot is published in one atomic step.
+   A task is created cold with its code function and is started once, by
+   `start!` or by the first `join!!`. It keeps no history: every event runs
+   each reducer on its own slot, and the new snapshot is published in one
+   atomic step.
 
      (def t (-> (->task :fetch f)
                 (with-reducer :seen (fn [n _] (inc n)) 0)))
-     (run! t)
+     (start! t)       ; the body runs on a thread of its own
      @t               ; => {:id 7 :name :fetch :revision 3 :status :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
+     (join!! t)       ; waits for the end, gives the final snapshot
      (result! t)      ; the value, or the body's exception thrown again
 
    A reducer is `(fn [slot-value event])`. The built-in slots are `:status`,
@@ -18,7 +20,6 @@
    added on one of them replaces it. Only the start claim and the terminal gate
    live outside the reducers."
 
-  (:refer-clojure :exclude [run!])
   (:require [clojure.core.async :as async]))
 
 
@@ -328,7 +329,7 @@
 (defn- claim! [{:keys [name] :as task}]
   (when-not (event! task {:type :started})
     (throw
-      (ex-info "Cannot run task that is already started"
+      (ex-info "Cannot start a task that is already started"
                {:type :error/task-running
                 :task name}))))
 
@@ -340,22 +341,9 @@
       (error! task err))))
 
 
-(defn run!!
-  "Claims and runs a cold task on the current thread.
-
-   If the stored code returns normally the task ends :done; if it throws, the
-   task ends :error and this call still returns. Throws `:error/task-running`
-   when another runner has already claimed or completed this task.
-
-   Returns the task's final snapshot."
-  [task]
-  (claim! task)
-  (execute! task)
-  @task)
-
-
-(defn run!
-  "Claims a cold task and runs its stored code on an async thread.
+(defn start!
+  "Claims a cold task and runs its stored code on a thread of its own: the task ends
+   :done with what the code returns, or :error with what it throws.
 
    The claim occurs before this function returns, so competing starts
    fail immediately with `:error/task-running`.
@@ -367,10 +355,10 @@
   task)
 
 
-(defn- start-when-cold! [child]
-  (when (= :new (task->state child))
+(defn- start-when-cold! [task]
+  (when (= :new (task->state task))
     (try
-      (run! child)
+      (start! task)
       (catch clojure.lang.ExceptionInfo e
         ;; someone else got there first: follow theirs
         (when-not (= :error/task-running (:type (ex-data e)))
@@ -378,49 +366,40 @@
 
 
 (defn join!!
-  "Joins a child task into a running parent and blocks until the child ends.
+  "Blocks until `child` ends and returns its final snapshot. A cold child is started; a
+   running one is followed from where it stands; a finished one is taken as it is. A
+   child that fails is not thrown: its snapshot says so, and `result!` throws.
 
-   A cold child is started; a running one is followed from where it stands; a
-   finished one is taken as it is. The parent's reducers hear of the join once,
-   then of each child snapshot this call gets to see, the last one being the
-   child's end:
+   With a running parent `task`, the parent's reducers hear of the join once, then of
+   each child snapshot this call gets to see, the last one being the child's end:
 
      {:type :join  :step {:name :boot :progress-target 6}}
      {:type :child :child <the child's snapshot>}
 
-   `step` is the caller's to fill; `:name` defaults to the child's own. The
-   built-in progress reducer maps the child's progress onto the span up to
-   `:progress-target`.
+   `step` is the caller's to fill; `:name` defaults to the child's own. The built-in
+   progress reducer maps the child's progress onto the span up to `:progress-target`.
 
-   Throws when the parent is not running or when the child fails, allowing the
-   parent's runner to record its own failure and stop dependent work. A child's
-   failure is thrown as `:error/child-error` under the child's own message, with
-   the step and the child's error as data, so the reason survives any depth."
+   Throws `:error/task-not-running` when the parent is not running."
+  ([child]
+   (start-when-cold! child)
+   (run! identity (snapshots child))
+   @child)
+
   ([task child]
    (join!! task child nil))
 
   ([task child step]
-   (let [step (merge {:name (:name child)} step)]
+   (when-not (= :running (task->state task))
+     (throw
+       (ex-info "Cannot join child into a task that is not running"
+                {:type :error/task-not-running :task (:name task)})))
 
-     (when-not (= :running (task->state task))
-       (throw
-         (ex-info "Cannot join child into a task that is not running"
-                  {:type :error/task-not-running :task (:name task)})))
+   (event! task {:type :join :step (merge {:name (:name child)} step)})
+   (start-when-cold! child)
 
-     (event! task {:type :join :step step})
-     (start-when-cold! child)
-
-     (clojure.core/run! #(event! task {:type :child :child %})
-                        (snapshots child))
-
-     (when (= :error (task->state child))
-       (let [child-error (:error @child)]
-         (throw
-           (ex-info (or (:message child-error) "Child task failed")
-                    {:type        :error/child-error
-                     :step        step
-                     :child-error child-error}
-                    (:cause @(:state* child)))))))))
+   (run! #(event! task {:type :child :child %})
+         (snapshots child))
+   @child))
 
 
 (defn ->task
@@ -432,8 +411,8 @@
    - `:partition`
    - `:write-root`
 
-   Construction does not execute `f`. Start the task once with `run!` or
-   `run!!`, or pass it as a cold child to `join!!`."
+   Construction does not execute `f`. Start the task with `start!`, or pass
+   it cold to `join!!`."
   [name f]
   (let [id (swap! next-id* inc)]
     (->UjimaTask id

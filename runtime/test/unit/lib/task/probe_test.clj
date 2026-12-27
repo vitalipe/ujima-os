@@ -20,12 +20,12 @@
     (is (nil? @p))
     (is (= [] @asked) "made, not run")
 
-    (is (= :done (:status (probe/run!! p 1))) "run!! gives the attempt's final snapshot")
+    (is (= :done (:status (task/join!! (probe/start! p 1)))) "start! gives the attempt, a task to join")
     (is (= :done (probe/probe->state p)))
     (is (= 10 @p))
     (is (task/finished? (probe/probe->task p)) "the attempt is a task")
 
-    (probe/run!! p 2)
+    (task/join!! (probe/start! p 2))
     (is (= 20 @p))
     (is (= [1 2] @asked) "two asks, two attempts")))
 
@@ -38,21 +38,21 @@
                                   :ok   :answer
                                   :slow (do @gate :late)
                                   :bad  (error! :probe/bad "no")))))]
-    (probe/run!! p :ok)
+    (task/join!! (probe/start! p :ok))
     (is (= :answer @p))
 
-    (let [attempt (probe/run! p :slow)]
+    (let [attempt (probe/start! p :slow)]
       (is (= :running (probe/probe->state p)))
       (is (= :answer @p) "the old answer, while the new attempt runs")
       (deliver gate :go)
       (is (settle #(task/finished? attempt)))
       (is (= :late @p)))
 
-    (probe/run!! p :bad)
+    (task/join!! (probe/start! p :bad))
     (is (= :error (probe/probe->state p)))
     (is (= :late @p) "a failed attempt leaves the last answer in place")
 
-    (probe/run!! p :ok)
+    (task/join!! (probe/start! p :ok))
     (is (= :done (probe/probe->state p)))
     (is (= :answer @p))))
 
@@ -65,8 +65,8 @@
                                 (case mode
                                   :slow (do @gate :stale)
                                   :new  :fresh))))
-        old  (probe/run! p :slow)]
-    (probe/run!! p :new)
+        old  (probe/start! p :slow)]
+    (task/join!! (probe/start! p :new))
     (is (= :fresh @p))
 
     (deliver gate :go)
@@ -79,7 +79,7 @@
 (deftest a-failed-attempt-says-when-it-ended
   (let [p      (probe/->probe (fn [] (flow :ask (error! :probe/bad "no"))))
         before (java.time.Instant/now)
-        ended  (:finished-at (probe/run!! p))]
+        ended  (:finished-at (task/join!! (probe/start! p)))]
     (is (= :error (probe/probe->state p)))
     (is (not (.isBefore ^java.time.Instant ended before)))
     (is (= ended (:finished-at @(probe/probe->task p))))))

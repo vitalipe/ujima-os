@@ -98,11 +98,11 @@
   (let [args    (ask peer)
         read    (@reads* id)
         probe   (if (= (:boot args) (get-in read [:args :boot])) (:probe read) (->read-probe id))
-        attempt (probe/run! probe args)]
+        attempt (probe/start! probe args)]
 
     (swap! reads* assoc id {:args args :probe probe})
 
-    (task/run!
+    (task/start!
       (flow :circle/land
 
         (try (<join! 100 attempt)

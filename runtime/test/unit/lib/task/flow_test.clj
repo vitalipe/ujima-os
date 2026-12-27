@@ -22,7 +22,7 @@
     (is (= :new (task/task->state t)))
     (is (nil? @seen) "made, not run")
 
-    (task/run!! t)
+    (task/join!! t)
     (is (= :install @seen))
     (is (= :ok (task/result! t)))))
 
@@ -123,7 +123,7 @@
                       (<join! 64 (flow :unpack-to-partition :root-hash))
                       (<step! 100 :record nil))
                     (task/with-reducer :steps steps-seen []))
-            (task/run!!))]
+            (task/join!!))]
     (is (= [{:name :boot :progress-target 6}
             {:name :unpack-to-partition :progress-target 64}
             {:name :record :progress-target 100}]
@@ -142,6 +142,50 @@
     (is (= {:name :root :progress-target 64} (get-in @t [:error :data :step])))
     (is (= "the medium is faulty" (get-in @t [:error :data :child-error :message])))
     (is (= 6 (get-in @t [:progress :progress])) "what the first step earned stays")))
+
+
+(deftest a-failed-join-stops-the-flow-with-the-child's-own-exception-as-its-cause
+  (let [boom  (ex-info "disk gone" {:type :disk/gone :disk "sda"})
+        after (atom false)
+        t     (flow! :install
+                (progress! 10 "before")
+                (<join! 60 :boot (flow :write (progress! 50 "half written") (throw boom)))
+                (reset! after true))]
+    (is (false? @after))
+    (is (= :error (:status @t)))
+    (is (= {:progress 35 :message "half written"} (select-keys (:progress @t) [:progress :message]))
+        "where the child left it")
+    (is (= "disk gone" (get-in @t [:error :message])) "the child's own words")
+    (is (= {:type        :error/child-error
+            :step        {:name :boot :progress-target 60}
+            :child-error {:message "disk gone" :type :disk/gone :data {:type :disk/gone :disk "sda"}}}
+           (get-in @t [:error :data])))
+    (is (identical? boom (ex-cause (try (task/result! t) (catch Throwable e e)))))))
+
+
+(deftest a-flow-may-catch-a-failed-join-and-go-on
+  (let [t (flow! :land
+            (try
+              (<join! 100 (flow :read (throw (ex-info "no answer" {}))))
+              (catch clojure.lang.ExceptionInfo e
+                (get-in (ex-data e) [:child-error :message]))))]
+    (is (= :done (:status @t)))
+    (is (= "no answer" (task/result! t)))))
+
+
+(deftest a-failure-keeps-its-message-up-through-every-flow
+  (let [install (flow! :install
+                  (<join! 90 (flow :unpack
+                               (<join! 85 :root-check
+                                 (flow :check (throw (ex-info "the medium is faulty" {:image :root})))))))]
+    (is (= "the medium is faulty" (get-in @install [:error :message])))
+    (is (= :error/child-error (get-in @install [:error :type])))
+    (is (= [:unpack :root-check]
+           [(get-in @install [:error :data :step :name])
+            (get-in @install [:error :data :child-error :data :step :name])])
+        "and the way down to it is in the data")
+    (is (= {:image :root}
+           (get-in @install [:error :data :child-error :data :child-error :data])))))
 
 
 (deftest values-of-earlier-steps-are-read-from-their-handles

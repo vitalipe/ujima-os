@@ -79,7 +79,7 @@
   (let [t (-> (task/->task verb (fanout send! verb targets args))
               (task/with-reducer :replies replies {}))]
     (remember! t {:task t :verb verb :targets targets :app app})
-    (task/run! t)
+    (task/start! t)
     (:id t)))
 
 
@@ -87,7 +87,7 @@
   "A cold lib.task the console runs itself — no peer, so no targets; its own progress is the view."
   [app verb t]
   (remember! t {:task t :verb verb :targets [] :app app :local true})
-  (task/run! t)
+  (task/start! t)
   (:id t))
 
 
