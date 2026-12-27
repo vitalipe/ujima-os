@@ -7,7 +7,7 @@
 (defn- steps-seen
   "A reducer that keeps the :step of every join, in the order they began."
   [steps {:keys [type step]}]
-  (if (and (= :join type) (not= step (peek steps)))
+  (if (= :join type)
     (conj steps step)
     steps))
 

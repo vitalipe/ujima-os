@@ -505,7 +505,7 @@
                               (task/join!! p child {:progress-target 50})))]
     (task/run! parent)
     (is (settle #(= :running (:status @child))))
-    (is (settle #(= (:id child) (get-in @parent [:progress :child]))))
+    (is (settle #(= 50 (get-in @parent [:progress :target]))))
     (is (= {:progress 10 :message "disks ok"} (progress-of parent)))
     (deliver gate true)
     (is (settle #(task/finished? parent)))))
@@ -522,14 +522,16 @@
         _      (settle #(= 50 (get-in @child [:progress :progress])))
         parent (-> (task/->task :parent (fn [p] (task/join!! p child {:progress-target 80}) nil))
                    (task/with-reducer :joins (counting :join) 0)
+                   (task/with-reducer :updates (counting :child) 0)
                    (task/run!))]
 
     (is (settle #(= 40 (get-in @parent [:progress :progress]))) "half of the 80 to go")
-    (is (= 1 (:joins @parent)) "one event for where it stands, none for its history")
+    (is (= 1 (:updates @parent)) "one event for where it stands, none for its history")
 
     (deliver gate true)
     (is (settle #(task/finished? parent)))
-    (is (= 2 (:joins @parent)))
+    (is (= 2 (:updates @parent)))
+    (is (= 1 (:joins @parent)) "the join itself is told once")
     (is (= :done (:status @parent)))))
 
 
@@ -544,9 +546,32 @@
     (is (= :done (within #(:status (task/run!! parent)))))
     (is (= {:progress 30 :message "done"} (task/result! parent)))
     (let [events (get-in @parent [:trace :events])]
-      (is (= [:started :join :done] (mapv :type events)))
-      (is (= {:name :child :progress-target 30} (:step (second events))) "named after the child")
-      (is (= @child (:child (second events)))))))
+      (is (= [:started :join :child :done] (mapv :type events)))
+      (is (= {:type :join :step {:name :child :progress-target 30}} (dissoc (events 1) :time))
+          "named after the child, and nothing of the child itself")
+      (is (= {:type :child :child @child} (dissoc (events 2) :time))))))
+
+
+(deftest the-progress-slot-keeps-its-span-only-while-a-join-runs
+  (let [gate   (promise)
+        slots  (atom [])
+        joined (fn [child]
+                 (task/->task :parent
+                              (fn [p]
+                                (task/progress! p 10 "before")
+                                (try (task/join!! p child {:progress-target 50})
+                                     (catch Exception _ nil))
+                                (swap! slots conj (:progress @p))
+                                @gate)))
+        good   (task/run! (joined (task/->task :child (fn [c] (task/progress! c 50 "half") :ok))))
+        bad    (task/run! (joined (task/->task :child (fn [c]
+                                                        (task/progress! c 50 "half")
+                                                        (throw (ex-info "broke" {}))))))]
+    (is (settle #(= 2 (count @slots))))
+    (is (= #{{:progress 50 :message "done"} {:progress 30 :message "half"}} (set @slots))
+        "one child ended :done, the other failed half way: neither leaves :from or :target behind")
+    (deliver gate true)
+    (is (settle #(and (task/finished? good) (task/finished? bad))))))
 
 
 (deftest join!!-without-a-target-leaves-progress-alone
@@ -736,7 +761,7 @@
                              :installed))
                          (task/with-reducer :highest
                            (fn [highest {:keys [type child]}]
-                             (if (= :join type)
+                             (if (= :child type)
                                (max highest (get-in child [:progress :progress]))
                                highest))
                            0)

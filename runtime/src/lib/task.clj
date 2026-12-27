@@ -59,31 +59,37 @@
   (if (contains? #{:done :error} type) time at))
 
 
-(defn- joined-progress
-  "SLOT after a `:join` event: the child's own 0–100 mapped onto the span from where this
-   task stood when the join began (`:from`) to the step's `:progress-target`."
-  [slot {{target :progress-target} :step child :child}]
-  (let [from (if (= (:id child) (:child slot)) (:from slot) (:progress slot))
-        {child-% :progress message :message} (:progress child)]
-    (cond
-      (nil? target)             slot
-      (= :done (:status child)) {:progress (percent target) :message "done"}
+(defn- joined
+  "SLOT after a `:join` event: where this task stands (`:from`) and where the step is to
+   bring it (`:target`), kept for the `:child` events that follow."
+  [slot {{target :progress-target} :step}]
+  (if target
+    (assoc slot :from (:progress slot) :target target)
+    (dissoc slot :from :target)))
 
+
+(defn- child-progress
+  "SLOT after a `:child` event: the child's own 0–100 mapped onto the span from `:from`
+   to `:target`. A child that has ended closes the span."
+  [{:keys [from target] :as slot} {{:keys [status] {child-% :progress message :message} :progress} :child}]
+  (cond
+    (nil? target)    slot
+    (= :done status) {:progress (percent target) :message "done"}
+
+    :otherwise
+    (cond-> slot
       ;; a child that has said nothing yet leaves the message alone
-      (or (pos? child-%) message)
-      {:progress (percent (+ from (* (- target from) (/ child-% 100))))
-       :message  message
-       :child    (:id child)
-       :from     from}
-
-      :otherwise (assoc slot :child (:id child) :from from))))
+      (or (pos? child-%) message) (assoc :progress (percent (+ from (* (- target from) (/ child-% 100))))
+                                         :message  message)
+      (= :error status)           (dissoc :from :target))))
 
 
 (defn- progress [slot event]
   (case (:type event)
     :progress {:progress (:progress event) :message (:message event)}
     :done     {:progress 100 :message (:message slot)}
-    :join     (joined-progress slot event)
+    :join     (joined slot event)
+    :child    (child-progress slot event)
     slot))
 
 
@@ -375,10 +381,12 @@
   "Joins a child task into a running parent and blocks until the child ends.
 
    A cold child is started; a running one is followed from where it stands; a
-   finished one is taken as it is. Each child snapshot this call gets to see
-   reaches the parent's reducers as one event:
+   finished one is taken as it is. The parent's reducers hear of the join once,
+   then of each child snapshot this call gets to see, the last one being the
+   child's end:
 
-     {:type :join :step {:name :boot :progress-target 6} :child <the child's snapshot>}
+     {:type :join  :step {:name :boot :progress-target 6}}
+     {:type :child :child <the child's snapshot>}
 
    `step` is the caller's to fill; `:name` defaults to the child's own. The
    built-in progress reducer maps the child's progress onto the span up to
@@ -399,9 +407,10 @@
          (ex-info "Cannot join child into a task that is not running"
                   {:type :error/task-not-running :task (:name task)})))
 
+     (event! task {:type :join :step step})
      (start-when-cold! child)
 
-     (clojure.core/run! #(event! task {:type :join :step step :child %})
+     (clojure.core/run! #(event! task {:type :child :child %})
                         (snapshots child))
 
      (when (= :error (task->state child))
