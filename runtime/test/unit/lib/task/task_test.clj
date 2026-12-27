@@ -535,7 +535,7 @@
                               (task/join!! p child {:progress-target 50})))]
     (task/start! parent)
     (is (settle #(= :running (:status @child))))
-    (is (settle #(= 50 (get-in @parent [:progress :target]))))
+    (Thread/sleep 30)
     (is (= {:progress 10 :message "disks ok"} (progress-of parent)))
     (deliver gate true)
     (is (settle #(task/finished? parent)))))
@@ -582,25 +582,52 @@
       (is (= {:type :child :child @child} (dissoc (events 2) :time))))))
 
 
-(deftest the-progress-slot-keeps-its-span-only-while-a-join-runs
+(deftest the-progress-slot-shows-nothing-of-the-join-it-is-in
   (let [gate   (promise)
-        slots  (atom [])
-        joined (fn [child]
-                 (task/->task :parent
-                              (fn [p]
-                                (task/progress! p 10 "before")
-                                (task/join!! p child {:progress-target 50})
-                                (swap! slots conj (:progress @p))
-                                @gate)))
-        good   (task/start! (joined (task/->task :child (fn [c] (task/progress! c 50 "half") :ok))))
-        bad    (task/start! (joined (task/->task :child (fn [c]
-                                                        (task/progress! c 50 "half")
-                                                        (throw (ex-info "broke" {}))))))]
-    (is (settle #(= 2 (count @slots))))
-    (is (= #{{:progress 50 :message "done"} {:progress 30 :message "half"}} (set @slots))
-        "one child ended :done, the other failed half way: neither leaves :from or :target behind")
+        child  (task/->task :child (fn [c] (task/progress! c 50 "half") @gate :ok))
+        parent (-> (task/->task :parent
+                                (fn [p]
+                                  (task/progress! p 10 "before")
+                                  (task/join!! p child {:progress-target 50})))
+                   (task/with-reducer :joins (counting :join) 0)
+                   (task/start!))]
+    (is (settle #(= 1 (:joins @parent))))
+    (is (settle #(= {:progress 30 :message "half"} (:progress @parent)))
+        "mapped onto the 40 to go, and the slot holds those two keys alone")
     (deliver gate true)
-    (is (settle #(and (task/finished? good) (task/finished? bad))))))
+    (is (settle #(task/finished? parent)))))
+
+
+(deftest a-join-that-moves-nothing-publishes-nothing
+  (let [gate     (promise)
+        child    (task/->task :child (fn [_] @gate :ok))
+        revision (atom nil)
+        parent   (task/start! (task/->task :parent
+                                           (fn [p]
+                                             (reset! revision (:revision @p))
+                                             (task/join!! p child {:progress-target 50}))))]
+    (is (settle #(= :running (:status @child))))
+    (Thread/sleep 30)
+    (is (= @revision (:revision @parent)) "the join began and the child is silent: nothing a reader could see")
+    (deliver gate true)
+    (is (settle #(task/finished? parent)))))
+
+
+(deftest every-reducer-takes-each-event-once-whoever-sends-it
+  (let [gate   (promise)
+        took   (fn []
+                 (let [n (volatile! 0)]
+                   (fn [_ event] (if (= :tick (:type event)) (vswap! n inc) @n))))
+        t      (-> (task/->task :install (fn [_] @gate :ok))
+                   (task/with-reducer :took (took) 0)
+                   (task/start!))
+        go     (promise)
+        senders (mapv (fn [_] (future @go (dotimes [_ 500] (task/event! t {:type :tick})))) (range 8))]
+    (deliver go true)
+    (run! #(deref % 5000 nil) senders)
+    (is (= 4000 (:took @t)) "a reducer with state of its own counted no event twice")
+    (deliver gate true)
+    (is (settle #(task/finished? t)))))
 
 
 (deftest join!!-without-a-target-leaves-progress-alone

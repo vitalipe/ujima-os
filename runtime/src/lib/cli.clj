@@ -271,12 +271,6 @@
 ;; to the terminal on a single updating line.
 ;; ----------------------------------------------------------------------------
 
-(defn- said
-  "What a snapshot says of its progress, without the join's own bookkeeping."
-  [snapshot]
-  (select-keys (:progress snapshot) [:progress :message]))
-
-
 (defn run-and-display!
   "Runs a cold task and renders its progress on a single updating terminal line.
    Returns the task's :done value, or re-throws its :error."
@@ -288,7 +282,7 @@
                          (int progress)
                          (or message "")))
           (flush))
-        (eduction (map said) (dedupe) (task/snapshots t)))
+        (eduction (map :progress) (dedupe) (task/snapshots t)))
   (println)
   (task/result! t))
 
@@ -296,7 +290,7 @@
 (defn- snapshot->line
   "A snapshot as the one event it stands for — plain data, no Throwables."
   [{:keys [name status value error] :as snapshot}]
-  (let [{:keys [progress message] :as said} (said snapshot)]
+  (let [{:keys [progress message] :as said} (:progress snapshot)]
     (case status
       :done  {:type :done :path [name] :value value}
       :error {:type :error :path [name] :message (:message error) :data (:data error)}

@@ -60,46 +60,45 @@
   (if (contains? #{:done :error} type) time at))
 
 
-(defn- joined
-  "SLOT after a `:join` event: where this task stands (`:from`) and where the join is to
-   bring it (`:target`), kept for the `:child` events that follow."
-  [slot {{target :progress-target} :opts}]
-  (if target
-    (assoc slot :from (:progress slot) :target target)
-    (dissoc slot :from :target)))
-
-
 (defn- child-progress
-  "SLOT after a `:child` event: the child's own 0–100 mapped onto the span from `:from`
-   to `:target`. A child that has ended closes the span."
-  [{:keys [from target] :as slot} {{:keys [status] {child-% :progress message :message} :progress} :child}]
+  "SLOT with the child's own 0–100 mapped onto SPAN, the stretch from `:from` to `:target`."
+  [slot {:keys [from target]} {:keys [status] {child-% :progress message :message} :progress}]
   (cond
     (nil? target)    slot
     (= :done status) {:progress (percent target) :message "done"}
 
-    :otherwise
-    (cond-> slot
-      ;; a child that has said nothing yet leaves the message alone
-      (or (pos? child-%) message) (assoc :progress (percent (+ from (* (- target from) (/ child-% 100))))
-                                         :message  message)
-      (= :error status)           (dissoc :from :target))))
+    ;; a child that has said nothing yet leaves the message alone
+    (or (pos? child-%) message)
+    {:progress (percent (+ from (* (- target from) (/ child-% 100))))
+     :message  message}
+
+    :otherwise slot))
 
 
-(defn- progress [slot event]
-  (case (:type event)
-    :progress {:progress (:progress event) :message (:message event)}
-    :done     {:progress 100 :message (:message slot)}
-    :join     (joined slot event)
-    :child    (child-progress slot event)
-    slot))
+(defn- progress
+  "The built-in progress reducer, made once per task: between a `:join` and the `:child`
+   events that follow it remembers where the task stood and where the join is to bring it."
+  []
+  (let [span (volatile! nil)]
+    (fn [slot event]
+      (case (:type event)
+        :progress {:progress (:progress event) :message (:message event)}
+        :done     {:progress 100 :message (:message slot)}
+        :join     (do
+                    (vreset! span {:from   (:progress slot)
+                                   :target (get-in event [:opts :progress-target])})
+                    slot)
+        :child    (child-progress slot @span (:child event))
+        slot))))
 
 
-(def ^:private built-in
-  ;; slot -> [reducer initial-value]
+(defn- built-in
+  "The reducers every task starts with: slot -> [reducer initial-value]."
+  []
   {:status      [status :new]
    :value       [value nil]
    :error       [error nil]
-   :progress    [progress {:progress 0 :message nil}]
+   :progress    [(progress) {:progress 0 :message nil}]
    :started-at  [started-at nil]
    :finished-at [finished-at nil]})
 
@@ -109,7 +108,7 @@
 (defrecord UjimaTask [id          ;; task id
                       name        ;; task name keyword
                       code        ;; (fn [task]), the body
-                      state*      ;; {:phase :reducers :snapshot :cause}, swapped as one value
+                      state*      ;; {:phase :reducers :snapshot :cause}, one value, also the lock
                       followers*] ;; the wake-up flags of whoever reads `snapshots`
   clojure.lang.IDeref
   (deref [_] (:snapshot @state*)))
@@ -135,8 +134,9 @@
 
 (defn with-reducer
   "Adds reducer `f` on `slot` of cold `task`, starting from `init`; a reducer already on
-   that slot is replaced. `f` is `(fn [slot-value event])`, it must be pure, and it sees
-   every event of the task. Returns the task."
+   that slot is replaced. `f` is `(fn [slot-value event])`: it sees every event of the
+   task once, in order, and nothing else. One that keeps state of its own must be made
+   for this task alone. Returns the task."
   ([task slot f]
    (with-reducer task slot f nil))
 
@@ -145,15 +145,14 @@
      (throw
        (ex-info "This slot is not a reducer's to own"
                 {:type :error/reserved-slot :task name :slot slot})))
-   (swap! state*
-          (fn [state]
-            (when-not (= :new (:phase state))
-              (throw
-                (ex-info "Cannot add a reducer to a task that has started"
-                         {:type :error/task-running :task name :slot slot})))
-            (-> state
-                (assoc-in [:reducers slot] f)
-                (assoc-in [:snapshot slot] init))))
+   (locking state*
+     (when-not (= :new (:phase @state*))
+       (throw
+         (ex-info "Cannot add a reducer to a task that has started"
+                  {:type :error/task-running :task name :slot slot})))
+     (swap! state* #(-> %
+                        (assoc-in [:reducers slot] f)
+                        (assoc-in [:snapshot slot] init))))
    task))
 
 
@@ -223,17 +222,15 @@
 
 
 (defn- commit!
+  "One event at a time: the gate, every reducer once, and the publish, under the task's lock."
   [{:keys [state*] :as task} event cause]
-  (let [event (assoc event :time (java.time.Instant/now))]
-    (loop []
-      (let [was @state*
-            now (step was event cause)]
-        (cond
-          (nil? now)                       nil
-          (compare-and-set! state* was now) (do
-                                              (wake! task was now)
-                                              event)
-          :otherwise                       (recur))))))
+  (locking state*
+    (let [event (assoc event :time (java.time.Instant/now))
+          was   @state*]
+      (when-let [now (step was event cause)]
+        (reset! state* now)
+        (wake! task was now)
+        event))))
 
 
 (defn event!
@@ -414,13 +411,14 @@
    Construction does not execute `f`. Start the task with `start!`, or pass
    it cold to `join!!`."
   [name f]
-  (let [id (swap! next-id* inc)]
+  (let [id       (swap! next-id* inc)
+        reducers (built-in)]
     (->UjimaTask id
                  name
                  f
                  (atom {:phase    :new
                         :cause    nil
-                        :reducers (update-vals built-in first)
+                        :reducers (update-vals reducers first)
                         :snapshot (merge {:id id :name name :revision 0}
-                                         (update-vals built-in second))})
+                                         (update-vals reducers second))})
                  (atom #{}))))
