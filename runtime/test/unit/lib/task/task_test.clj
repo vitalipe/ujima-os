@@ -41,7 +41,6 @@
 
     (is (= {:id          (:id t)
             :name        :install
-            :revision    0
             :status      :new
             :value       nil
             :error       nil
@@ -55,8 +54,8 @@
   (let [t (task/->task :install (fn [_] nil))]
     (is (nil? (task/progress! t 40 "early")))
     (is (nil? (task/event! t {:type :anything})))
-    (is (= 0 (:revision @t)))
-    (is (= :new (:status @t)))))
+    (is (= :new (:status @t)))
+    (is (= {:progress 0 :message nil} (:progress @t)))))
 
 
 (deftest two-starts-race-and-one-body-runs
@@ -216,7 +215,6 @@
   (let [t (-> (task/->task :install (fn [t] (task/progress! t 10) (task/event! t {:type :note}) :ok))
               (task/with-reducer :types (fn [types event] (conj types (:type event))) []))]
     (is (= [] (:types @t)) "the initial value is there while cold")
-    (is (= 0 (:revision @t)))
     (task/join!! t)
     (is (= [:started :progress :note :done] (:types @t)))))
 
@@ -254,12 +252,12 @@
     (is (nil? @(:state* t)))
     (is (= {:seen 0} (update-vals (:reducers t) second)) "the reducers added to it, as data")
     (is (nil? (task/event! t {:type :note})) "and it takes no event")
-    (is (= 0 (:revision @t)))))
+    (is (nil? @(:state* t)))))
 
 
 (deftest with-reducer-is-for-cold-tasks-and-free-slots
   (let [t (task/->task :install (fn [_] nil))]
-    (doseq [slot [:id :name :revision]]
+    (doseq [slot [:id :name]]
       (is (= :error/reserved-slot
              (try (task/with-reducer t slot (fn [v _] v))
                   (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
@@ -277,12 +275,12 @@
                     (task/with-reducer :sum (fn [n e] (if (= :tick (:type e)) (+ n (:n e)) n)) 0)
                     (task/start!))
         reader  (future
-                  (loop [last-revision 0 whole? true ordered? true]
-                    (let [{:keys [revision ticks sum status]} @t
+                  (loop [last-ticks 0 whole? true ordered? true]
+                    (let [{:keys [ticks sum status]} @t
                           whole?   (and whole? (= sum (* 2 ticks)))
-                          ordered? (and ordered? (<= last-revision revision))]
+                          ordered? (and ordered? (<= last-ticks ticks))]
                       (if (= :running status)
-                        (recur revision whole? ordered?)
+                        (recur ticks whole? ordered?)
                         {:whole? whole? :ordered? ordered?}))))
         writers (mapv (fn [_] (future (dotimes [_ 500] (task/event! t {:type :tick :n 2}))))
                       (range 8))]
@@ -291,23 +289,22 @@
     (deliver gate true)
 
     (is (= {:whole? true :ordered? true} (deref reader 3000 :timeout))
-        "no reader saw one slot ahead of the other, or a revision go back")
-    (is (= 4000 (:ticks @t)))
-    (is (= 8000 (:sum @t)))
-    (is (= 4002 (:revision @t)) "started + 4000 ticks + done, none lost, none twice")))
+        "no reader saw one slot ahead of the other, or the count go back")
+    (is (= 4000 (:ticks @t)) "none lost, none twice")
+    (is (= 8000 (:sum @t)))))
 
 
-(deftest an-event-that-changes-nothing-is-no-new-revision
-  (let [revisions (atom [])
-        t         (task/->task :install
-                               (fn [t]
-                                 (task/progress! t 10 "same")
-                                 (swap! revisions conj (:revision @t))
-                                 (is (some? (task/progress! t 10 "same")) "taken all the same")
-                                 (is (some? (task/event! t {:type :nobody-listens})))
-                                 (swap! revisions conj (:revision @t))))]
+(deftest an-event-that-changes-nothing-publishes-nothing
+  (let [seen (atom [])
+        t    (task/->task :install
+                          (fn [t]
+                            (task/progress! t 10 "same")
+                            (swap! seen conj @t)
+                            (is (some? (task/progress! t 10 "same")) "taken all the same")
+                            (is (some? (task/event! t {:type :nobody-listens})))
+                            (swap! seen conj @t)))]
     (task/join!! t)
-    (is (= [2 2] @revisions))))
+    (is (identical? (first @seen) (second @seen)) "the very same snapshot, not an equal one")))
 
 
 (deftest a-reducer-that-throws-is-an-ordinary-exception
@@ -316,17 +313,18 @@
           t      (-> (task/->task :install
                                   (fn [t]
                                     (task/progress! t 10 "fine")
-                                    (try
-                                      (task/event! t {:type :bad})
-                                      (catch clojure.lang.ExceptionInfo e
-                                        (reset! caught [(ex-data e) (:revision @t) (progress-of t)])
-                                        (throw e)))))
+                                    (let [before @t]
+                                      (try
+                                        (task/event! t {:type :bad})
+                                        (catch clojure.lang.ExceptionInfo e
+                                          (reset! caught [(ex-data e) (identical? before @t) (progress-of t)])
+                                          (throw e))))))
                      (task/with-reducer :fragile
                        (fn [n event] (if (= :bad (:type event)) (throw (Exception. "no")) (inc n)))
                        0))]
       (task/join!! t)
       (is (= [{:type :error/reducer-failed :slot :fragile :event :bad}
-              2
+              true
               {:progress 10 :message "fine"}]
              @caught))
       (is (= :error (:status @t)))
@@ -388,7 +386,7 @@
       (is (= {:progress 30 :message "working"} (:progress (first seen))) "from where the task stands")
       (is (= :done (:status (last seen))))
       (is (= @t (last seen)))
-      (is (apply < (map :revision seen))))))
+      (is (apply distinct? seen) "no snapshot twice"))))
 
 
 (deftest snapshots-are-a-reducible-and-not-a-seq
@@ -522,9 +520,7 @@
     (is (bounded? many))
     (is (= (set (keys (:snapshot few))) (set (keys (:snapshot many)))))
     (is (= 10 (count (get-in few [:snapshot :peers]))))
-    (is (= 100 (count (get-in many [:snapshot :peers]))) "100,000 events later: the same 100 entries")
-    (is (= 50102 (get-in many [:snapshot :revision]))
-        "started + 50,000 progress + the 100 first sightings + done: the rest changed nothing")))
+    (is (= 100 (count (get-in many [:snapshot :peers]))) "100,000 events later: the same 100 entries")))
 
 
 ;; ── join ────────────────────────────────────────────────────────────────────
@@ -625,14 +621,15 @@
 (deftest a-join-that-moves-nothing-publishes-nothing
   (let [gate     (promise)
         child    (task/->task :child (fn [_] @gate :ok))
-        revision (atom nil)
+        before   (promise)
         parent   (task/start! (task/->task :parent
                                            (fn [p]
-                                             (reset! revision (:revision @p))
+                                             (deliver before @p)
                                              (task/join!! p child {:progress-target 50}))))]
     (is (settle #(= :running (:status @child))))
     (Thread/sleep 30)
-    (is (= @revision (:revision @parent)) "the join began and the child is silent: nothing a reader could see")
+    (is (identical? (deref before 3000 nil) @parent)
+        "the join began and the child is silent: nothing a reader could see")
     (deliver gate true)
     (is (settle #(task/finished? parent)))))
 
@@ -732,13 +729,13 @@
   (let [gate  (promise)
         t     (task/start! (task/->task :install (fn [_] @gate :ok)))
         seen  (atom [])
-        _     (future (run! #(swap! seen conj (:revision %)) (task/snapshots t)))]
-    (is (settle #(= [1] @seen)))
+        _     (future (run! #(swap! seen conj (:status %)) (task/snapshots t)))]
+    (is (settle #(= [:running] @seen)))
     (dotimes [_ 50] (task/event! t {:type :nobody-listens}))
     (Thread/sleep 30)
-    (is (= [1] @seen))
+    (is (= [:running] @seen))
     (deliver gate true)
-    (is (settle #(= [1 2] @seen)))))
+    (is (settle #(= [:running :done] @seen)))))
 
 
 (deftest join!!-needs-a-running-parent

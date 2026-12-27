@@ -9,7 +9,7 @@
      (def t (-> (->task :fetch f)
                 (with-reducer :seen (fn [n _] (inc n)) 0)))
      (start! t)       ; the body runs on a thread of its own
-     @t               ; => {:id 7 :name :fetch :revision 3 :status :running
+     @t               ; => {:id 7 :name :fetch :status :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
      (join!! t)       ; waits for the end, gives the final snapshot
@@ -112,7 +112,7 @@
     {:phase    :new
      :cause    nil
      :reducers (update-vals reducers first)
-     :snapshot (merge {:id id :name name :revision 0}
+     :snapshot (merge {:id id :name name}
                       (update-vals reducers second))}))
 
 
@@ -155,7 +155,7 @@
    (with-reducer task slot f nil))
 
   ([{:keys [state* name] :as task} slot f init]
-   (when (contains? #{:id :name :revision} slot)
+   (when (contains? #{:id :name} slot)
      (throw
        (ex-info "This slot is not a reducer's to own"
                 {:type :error/reserved-slot :task name :slot slot})))
@@ -218,9 +218,8 @@
         (assoc state
                :phase    (case type :started :running, :done :done, :error :error, phase)
                :cause    cause
-               :snapshot (if (= slots snapshot)
-                           snapshot
-                           (assoc slots :revision (inc (:revision snapshot)))))))))
+               ;; the same object when nothing changed: that is how a reader knows
+               :snapshot (if (= slots snapshot) snapshot slots))))))
 
 
 (defn- wake!
@@ -317,7 +316,7 @@
      (run! println (eduction (map :status) (dedupe) (snapshots t)))
 
    Every reduce is a reader of its own and holds its thread until the task ends or the
-   reducing function returns a `reduced`. A slow reader skips revisions, it never holds
+   reducing function returns a `reduced`. A slow reader skips snapshots, it never holds
    the task up. A task that has not started has nothing to read: reducing it throws
    `:error/task-not-started`."
   [{:keys [state* followers* name]}]
@@ -334,7 +333,7 @@
           (loop [acc  init
                  seen nil]
             (let [{:keys [phase snapshot]} @state*
-                  acc (if (= seen (:revision snapshot))
+                  acc (if (identical? seen snapshot)
                         acc
                         (f acc snapshot))]
               (cond
@@ -342,7 +341,7 @@
                 (contains? #{:done :error} phase) acc
                 :otherwise                        (do
                                                     (async/<!! flag)
-                                                    (recur acc (:revision snapshot))))))
+                                                    (recur acc snapshot)))))
           (finally
             (swap! followers* disj flag)))))))
 
