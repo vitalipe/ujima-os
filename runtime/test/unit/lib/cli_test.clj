@@ -59,17 +59,15 @@
 
 
 (deftest the-stream-ends-a-failed-task-on-one-error-line-and-rethrows
-  (let [boom    (ex-info "the medium is faulty" {:type :error/medium :image :root})
+  (let [boom    (ex-info "the medium is faulty" {:type :error/medium :image (java.io.File. "/dev/sda2")})
         install (flow :install
                   (progress! 10 "disks ok")
                   (throw boom))
         {:keys [out result]} (running #(cli/run-and-stream! install))]
     (is (identical? boom (deref result 3000 :timeout)) "the body's own exception, thrown again")
-    (is (= {:type    :error
-            :path    [:install]
-            :message "the medium is faulty"
-            :data    {:type :error/medium :image :root}}
-           (last (lines out))))
+    (is (= {:type :error :path [:install] :message "the medium is faulty"}
+           (last (lines out)))
+        "the message alone: the failure holds a File, which would not read back")
     (is (= 1 (count (filter #(= :error (:type %)) (lines out)))))))
 
 
