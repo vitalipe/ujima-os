@@ -10,7 +10,7 @@
      (run! t)
      @t               ; => {:id 7 :name :fetch :revision 3 :status :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
-     (snapshots t)    ; a blocking seq of snapshots, ending with the final one
+     (snapshots t)    ; a reducible of snapshots, ending with the final one
      (result! t)      ; the value, or the body's exception thrown again
 
    A reducer is `(fn [slot-value event])`. The built-in slots are `:status`,
@@ -285,31 +285,36 @@
 
 
 (defn snapshots
-  "A lazy seq of the task's snapshots: the current one, then each later one this reader
-   gets to see, ending with the final one. Each step blocks until there is something new.
-   A slow reader skips revisions, it never holds the task up.
+  "A reducible, not a seq, of the task's snapshots: the current one, then each later one
+   this reader gets to see, ending with the final one.
 
-   Walk it, do not keep it: holding the head holds every snapshot seen. And walk it one
-   step at a time: `sequence`, `(dedupe coll)` and the like read ahead in chunks, which
-   here means waiting for snapshots that are yet to come."
+     (run! println (snapshots t))
+     (run! println (eduction (map :status) (dedupe) (snapshots t)))
+
+   Every reduce is a reader of its own and holds its thread until the task ends or the
+   reducing function returns a `reduced`. A slow reader skips revisions, it never holds
+   the task up."
   [{:keys [state* followers*]}]
-  (let [flag (async/chan (async/dropping-buffer 1))
-        from (fn from [seen]
-               (lazy-seq
-                 (loop []
-                   (let [{:keys [phase snapshot]} @state*
-                         fresh? (not= seen (:revision snapshot))]
-                     (cond
-                       (contains? #{:done :error} phase) (do
-                                                           (swap! followers* disj flag)
-                                                           (when fresh? (list snapshot)))
-                       fresh?                            (cons snapshot (from (:revision snapshot)))
-                       :otherwise                        (do
-                                                           (async/<!! flag)
-                                                           (recur)))))))]
-    ;; flagged before the first read, so nothing lands in between unseen
-    (swap! followers* conj flag)
-    (from nil)))
+  (reify clojure.lang.IReduceInit
+    (reduce [_ f init]
+      (let [flag (async/chan (async/dropping-buffer 1))]
+        ;; flagged before the first read, so nothing lands in between unseen
+        (swap! followers* conj flag)
+        (try
+          (loop [acc  init
+                 seen nil]
+            (let [{:keys [phase snapshot]} @state*
+                  acc (if (= seen (:revision snapshot))
+                        acc
+                        (f acc snapshot))]
+              (cond
+                (reduced? acc)                    @acc
+                (contains? #{:done :error} phase) acc
+                :otherwise                        (do
+                                                    (async/<!! flag)
+                                                    (recur acc (:revision snapshot))))))
+          (finally
+            (swap! followers* disj flag)))))))
 
 
 ;; ── running ─────────────────────────────────────────────────────────────────
@@ -396,8 +401,8 @@
 
      (start-when-cold! child)
 
-     (doseq [snapshot (snapshots child)]
-       (event! task {:type :join :step step :child snapshot}))
+     (clojure.core/run! #(event! task {:type :join :step step :child %})
+                        (snapshots child))
 
      (when (= :error (task->state child))
        (let [child-error (:error @child)]

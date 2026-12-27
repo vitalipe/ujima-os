@@ -254,4 +254,4 @@
         (let [land (#'storage/land! mount {:uuid "U"})]
           (is (= [{:type :storage/landed} expected] (deref landed 3000 :timeout))
               "the pass sees the mount already ended")
-          (is (some? (deref (future (last (task/snapshots land))) 3000 nil))))))))
+          (is (some? (deref (future (last (into [] (task/snapshots land)))) 3000 nil))))))))

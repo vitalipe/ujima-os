@@ -277,27 +277,18 @@
   (select-keys (:progress snapshot) [:progress :message]))
 
 
-(defn- changes
-  "COLL without a repeat of what came just before. One at a time: `dedupe` reads ahead in
-   chunks, and each step of a task's snapshots waits for the task."
-  [coll]
-  (lazy-seq
-    (when-let [s (seq coll)]
-      (let [x (first s)]
-        (cons x (changes (drop-while #(= x %) (rest s))))))))
-
-
 (defn run-and-display!
   "Runs a cold task and renders its progress on a single updating terminal line.
    Returns the task's :done value, or re-throws its :error."
   [t]
   (task/run! t)
-  (doseq [{:keys [progress message]} (changes (map said (task/snapshots t)))]
-    (print (format "\r%-16s %3d%%  %-24s"
-                   (str (:name t))
-                   (int progress)
-                   (or message "")))
-    (flush))
+  (run! (fn [{:keys [progress message]}]
+          (print (format "\r%-16s %3d%%  %-24s"
+                         (str (:name t))
+                         (int progress)
+                         (or message "")))
+          (flush))
+        (eduction (map said) (dedupe) (task/snapshots t)))
   (println)
   (task/result! t))
 
@@ -320,9 +311,10 @@
    line it ends on. Returns :done, rethrows :error."
   [t]
   (task/run! t)
-  (doseq [line (changes (map snapshot->line (task/snapshots t)))]
-    (prn line)
-    (flush))
+  (run! (fn [line]
+          (prn line)
+          (flush))
+        (eduction (map snapshot->line) (dedupe) (task/snapshots t)))
   (task/result! t))
 
 ;; ----------------------------------------------------------------------------

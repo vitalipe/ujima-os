@@ -326,11 +326,15 @@
 
 ;; ── snapshots: waiting on a task ────────────────────────────────────────────
 
+(defn- first-of [reducible]
+  (reduce (fn [_ x] (reduced x)) nil reducible))
+
+
 (deftest snapshots-run-from-the-current-one-to-the-final-one
   (let [gate (promise)
         t    (task/run! (task/->task :install (fn [t] (task/progress! t 30 "working") @gate :ok)))
         _    (settle #(= 30 (get-in @t [:progress :progress])))
-        seen (future (vec (task/snapshots t)))]
+        seen (future (into [] (task/snapshots t)))]
     (Thread/sleep 30)
     (is (not (realized? seen)) "it waits while the task runs")
     (deliver gate true)
@@ -342,30 +346,64 @@
       (is (apply < (map :revision seen))))))
 
 
+(deftest snapshots-are-a-reducible-and-not-a-seq
+  (let [t (task/->task :install (fn [_] :ok))]
+    (task/run!! t)
+    (is (thrown? Exception (doall (seq (task/snapshots t)))))
+    (is (= [:done] (into [] (map :status) (task/snapshots t))))))
+
+
 (deftest a-late-reader-gets-the-final-snapshot-only
   (let [t (task/->task :install (fn [t] (dotimes [i 50] (task/progress! t i)) :ok))]
     (task/run!! t)
-    (is (= [@t] (within #(vec (task/snapshots t)))))))
+    (is (= [@t] (within #(into [] (task/snapshots t)))))))
 
 
-(deftest a-reader-that-never-reads-does-not-hold-the-task-up
+(deftest snapshots-that-nobody-reduces-cost-the-task-nothing
   (let [t      (task/->task :install (fn [t] (dotimes [i 2000] (task/progress! t (mod i 100) (str i))) :ok))
         unread (task/snapshots t)]
+    (is (empty? @(:followers* t)) "nobody reads until somebody reduces")
     (is (= :done (within #(:status (task/run!! t)))) "2000 updates, none taken")
-    (is (= [@t] (within #(vec unread)))
-        "subscribed before the task ran, read after it ended: the end is still there")))
+    (is (= [@t] (within #(into [] unread))) "made before the task ran, reduced after it ended")
+    (is (= [@t] (within #(into [] unread))) "and it can be reduced again")))
+
+
+(deftest a-transducer-over-snapshots-takes-one-at-a-time
+  (let [gate (promise)
+        t    (task/run! (task/->task :install (fn [t] (task/progress! t 30 "working") @gate :ok)))
+        _    (settle #(= 30 (get-in @t [:progress :progress])))
+        seen (atom [])
+        done (future (run! #(swap! seen conj %)
+                           (eduction (map :status) (dedupe) (task/snapshots t))))]
+    (is (settle #(= [:running] @seen)) "no reading ahead: the first one arrives while the task runs")
+    (deliver gate true)
+    (is (nil? (deref done 3000 :timeout)))
+    (is (= [:running :done] @seen))))
+
+
+(deftest a-reader-that-stops-early-is-let-go-at-once
+  (let [gate (promise)
+        t    (task/run! (task/->task :install (fn [_] @gate :ok)))]
+    (is (= :running (:status (first-of (task/snapshots t)))))
+    (is (empty? @(:followers* t)) "it stopped after one snapshot")
+    (is (thrown? Exception (reduce (fn [_ _] (throw (ex-info "reader broke" {}))) nil (task/snapshots t))))
+    (is (empty? @(:followers* t)) "it threw")
+    (is (= :running (:status @t)) "and the task goes on")
+    (deliver gate true)))
 
 
 (deftest readers-are-let-go-when-the-task-ends
-  (let [gate (promise)
-        t    (task/run! (task/->task :install (fn [_] @gate :ok)))]
-    (is (= :running (:status (first (task/snapshots t)))) "one reader took a snapshot and walked away")
-    (let [other (future (count (task/snapshots t)))]
-      (is (settle #(= 2 (count @(:followers* t)))))
-      (deliver gate true)
-      (is (pos? (deref other 3000 0)) "two readers: nobody takes the other's ending"))
+  (let [gate   (promise)
+        t      (task/run! (task/->task :install (fn [_] @gate :ok)))
+        reader #(future (count (into [] (task/snapshots t))))
+        one    (reader)
+        other  (reader)]
+    (is (settle #(= 2 (count @(:followers* t)))))
+    (deliver gate true)
+    (is (pos? (deref one 3000 0)))
+    (is (pos? (deref other 3000 0)) "two readers: nobody takes the other's ending")
     (is (empty? @(:followers* t)))
-    (is (= [@t] (within #(vec (task/snapshots t)))))
+    (is (= [@t] (within #(into [] (task/snapshots t)))))
     (is (empty? @(:followers* t)) "a reader of an ended task leaves nothing behind")))
 
 
@@ -522,15 +560,6 @@
     (is (= {:progress 10 :message "before"} (task/result! parent)))))
 
 
-(deftest a-child-ending-between-the-subscribe-and-the-first-read-is-not-missed
-  (let [gate  (promise)
-        child (task/run! (task/->task :child (fn [_] @gate :ok)))
-        seen  (task/snapshots child)]
-    (deliver gate true)
-    (is (settle #(task/finished? child)))
-    (is (= [:done] (within #(mapv :status seen))))))
-
-
 (deftest children-started-ahead-are-joined-one-at-a-time
   (let [gates    (vec (repeatedly 3 promise))
         children (mapv (fn [i]
@@ -644,7 +673,7 @@
   (let [gate  (promise)
         t     (task/run! (task/->task :install (fn [_] @gate :ok)))
         seen  (atom [])
-        _     (future (doseq [snapshot (task/snapshots t)] (swap! seen conj (:revision snapshot))))]
+        _     (future (run! #(swap! seen conj (:revision %)) (task/snapshots t)))]
     (is (settle #(= [1] @seen)))
     (dotimes [_ 50] (task/event! t {:type :nobody-listens}))
     (Thread/sleep 30)
