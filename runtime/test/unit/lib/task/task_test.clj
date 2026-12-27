@@ -363,7 +363,10 @@
       (is (= :error (within #(:status (task/join!! t)))))
       (is (= :kept (:fragile @t)))
       (is (= {:message "the body's own"} (:error @t)))
-      (is (identical? boom (try (task/result! t) (catch Throwable e e)))))))
+      (is (identical? boom (try (task/result! t) (catch Throwable e e))))
+      (is (= [[{:type :error/reducer-failed :slot :fragile :event :error} "no"]]
+             (mapv (juxt ex-data (comp ex-message ex-cause)) (.getSuppressed boom)))
+          "the reducer's own failure rides on the body's exception"))))
 
 
 ;; ── snapshots: waiting on a task ────────────────────────────────────────────

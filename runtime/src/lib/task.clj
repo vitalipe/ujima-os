@@ -186,8 +186,9 @@
 
 (defn- reduced-slots
   "SNAPSHOT after every reducer took EVENT on its own slot. A reducer that throws stops the
-   step — except on :error, where it keeps what it had, so a task can always end."
-  [reducers snapshot event]
+   step — except on :error, where it keeps what it had, so a task can always end, and its
+   exception rides on CAUSE, the body's own, as a suppressed one."
+  [reducers snapshot event cause]
   (let [type (:type event)]
     (reduce-kv
       (fn [slots slot f]
@@ -196,12 +197,13 @@
                  (try
                    (f was event)
                    (catch Throwable e
-                     (when-not (= :error type)
-                       (throw
-                         (ex-info (str "Reducer " slot " failed on " type ": " (ex-message e))
-                                  {:type :error/reducer-failed :slot slot :event type}
-                                  e)))
-                     was)))))
+                     (let [failed (ex-info (str "Reducer " slot " failed on " type ": " (ex-message e))
+                                           {:type :error/reducer-failed :slot slot :event type}
+                                           e)]
+                       (when-not (= :error type)
+                         (throw failed))
+                       (some-> ^Throwable cause (.addSuppressed failed))
+                       was))))))
       snapshot
       reducers)))
 
@@ -212,7 +214,7 @@
   [{:keys [phase reducers snapshot] :as state} event cause]
   (let [type (:type event)]
     (when (= phase (if (= :started type) :new :running))
-      (let [slots (reduced-slots reducers snapshot event)]
+      (let [slots (reduced-slots reducers snapshot event cause)]
         (assoc state
                :phase    (case type :started :running, :done :done, :error :error, phase)
                :cause    cause
