@@ -188,14 +188,12 @@
    slot when SKIP-TRIAL?. The report lingers so a dropped entry is seen at least once."
   [pack skip-trial?]
   (flow :install
-    (<step! 85 :write
-      (progress! 0 "starting the install")
+    (<step! 85 :write "starting the install"
       (stream-ctl! (fn [{:keys [type progress message]}]
                      (when (= :progress type) (progress! progress message)))
                    "upgrade" "install" pack "--events"))
 
-    (<step! 95 :migrate
-      (progress! 0 "carrying this computer's settings over")
+    (<step! 95 :migrate "carrying this computer's settings over"
       (let [entries (export)]
         (if (empty? entries)
           (progress! 100 "nothing set on this computer to carry over")

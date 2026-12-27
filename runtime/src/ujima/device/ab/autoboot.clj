@@ -139,8 +139,7 @@
                   :signatures (device->signatures device)})))
 
     (flow :layout
-      (<step! 100 :partition
-        (progress! 0 "A/B partition table + filesystems")
+      (<step! 100 :partition "A/B partition table + filesystems"
         (write-ab-partition-layout! device))
       {:device device}))
 
@@ -156,8 +155,7 @@
       (flow :install-slot
         (<join! 90 (pack/unpack! ujima-pack-path boot root {:slot slot}))
 
-        (<step! 100 :wire
-          (progress! 0 "root=, fstab, settings + logs dirs")
+        (<step! 100 :wire "root=, fstab, settings + logs dirs"
 
           ;; re-point `root` at this slot; the rest of the line is the pack's own
           (with-mounted-vfat [boot-mnt boot]

@@ -21,6 +21,13 @@
       names)))
 
 
+(defn- settle [pred]
+  (let [deadline (+ (System/currentTimeMillis) 3000)]
+    (while (and (not (pred)) (< (System/currentTimeMillis) deadline))
+      (Thread/sleep 5))
+    (pred)))
+
+
 (defn- name-of [t]
   (get-in @t [:opts :name]))
 
@@ -118,6 +125,34 @@
             {:progress 100 :message "table written"}
             {:progress 40 :message "done"}]
            (task/result! t)))))
+
+
+(deftest a-step's-title-is-what-it-says-from-its-start
+  (let [gate (promise)
+        t    (task/start!
+               (flow :install
+                 (progress! 10 "disks ok")
+                 (let [step (<step! 50 :verify "fsck + grow the root fs"
+                              (let [own (:progress @task*)]
+                                @gate
+                                own))]
+                   [(dissoc (:opts @step) :id) (:value @step)])))]
+    (is (settle #(= {:progress 10 :message "fsck + grow the root fs"} (:progress @t)))
+        "the parent shows it before the step has reported anything")
+    (deliver gate true)
+    (task/join!! t)
+    (is (= [{:name :verify :title "fsck + grow the root fs"}
+            {:progress 0 :message "fsck + grow the root fs"}]
+           (task/result! t))
+        "it is in the step's opts, and it is the step's own first message")))
+
+
+(deftest a-step-whose-whole-body-is-a-string-returns-it
+  (let [t (ran (flow :install
+                 (let [step (<step! 100 :motto "just a value")]
+                   [(:value @step) (:progress @step)])))]
+    (is (= ["just a value" {:progress 100 :message nil}] (task/result! t))
+        "a title needs a body after it")))
 
 
 (deftest a-step's-body-has-its-own-task*

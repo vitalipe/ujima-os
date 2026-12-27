@@ -75,12 +75,22 @@
   "Creates a cold child flow and joins it into the current running flow.
 
    `target-progress` is the parent progress value this step should reach when
-   it completes successfully. Returns the child task after the blocking join
-   completes.
+   it completes successfully. A string before the body is the step's title: it
+   is shown from the start, until the step reports progress of its own.
+
+     (<step! 97 :verify \"fsck + grow the root fs\"
+       (sudo$! e2fsck ...))
+
+   Returns the child task after the blocking join completes.
 
    Must be used inside flow."
   [target-progress name & body]
-  `(<join! ~target-progress (flow ~name ~@body)))
+  (let [title (when (and (string? (first body)) (next body)) (first body))
+        body  (if title (rest body) body)]
+    `(join-child! ~'task*
+                  (flow ~name ~@body)
+                  ~(when title {:title title})
+                  {:progress-target ~target-progress})))
 
 
 (comment "example"
@@ -90,8 +100,8 @@
     (sh! ..)
     (progress! 10 "disks ok")
 
-    (<step! 40 :parition-disk
-      
+    (<step! 40 :parition-disk "partitioning the disk"
+
       (sh! ...)
       (progress! 20 "disk wiped")
       

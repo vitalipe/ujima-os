@@ -430,8 +430,7 @@
 
   ([ujima-pack-path boot-partition-path root-partition-path record-extra]
    (flow :unpack
-     (<step! 3 :check
-       (progress! 0 "validating the pack against the partitions")
+     (<step! 3 :check "validating the pack against the partitions"
        (check-head! ujima-pack-path)
        (require-block-device! boot-partition-path)
        (require-block-device! root-partition-path)
@@ -462,14 +461,12 @@
                                                 (get-in mf [:root :bytes])
                                                 (:value @root)))
 
-       (<step! 97 :verify
-         (progress! 0 "fsck + grow the root fs")
+       (<step! 97 :verify "fsck + grow the root fs"
          (sudo$! e2fsck    -fn [root-partition-path]) ;; fail on fs errors, don't attempt to fix
          (sudo$! resize2fs -f  [root-partition-path]) ;; -f: we checked it read-only above; skip resize2fs's own "run e2fsck -f first" gate (s_lastcheck<s_mtime after staging)
          (sudo$! sync))
 
-       (<step! 100 :record
-         (progress! 0 "stamping the install record")
+       (<step! 100 :record "stamping the install record"
          (with-mounted-ext4 [mnt-root root-partition-path]
            (fs/with-temp-dir [tmp-dir {:prefix "ujima-install-record-"}]
              (let [installed (merge mf

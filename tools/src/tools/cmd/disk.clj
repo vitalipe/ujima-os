@@ -428,14 +428,12 @@
   [{:keys [pack target settings wipe]}]
   (require-root!)
   (flow :install
-    (<step! 5 :preflight
-      (progress! 0 "validating pack")
+    (<step! 5 :preflight "validating pack"
       (ujima-pack/check-head! pack)
       (when settings
         (require-seed-file! settings)))
 
-    (<step! 10 :media
-      (progress! 0 "preparing target media")
+    (<step! 10 :media "preparing target media"
       (prepare-media! target wipe))
 
     (with-disk* target
@@ -446,12 +444,10 @@
           (<join! 90 (ab/install-into-slot! disk pack :a))
 
           (when settings
-            (<step! 97 :seed
-              (progress! 0 "seeding settings (slot A chroot)")
+            (<step! 97 :seed "seeding settings (slot A chroot)"
               (seed-slot! dev :a settings)))
 
-          (<step! 100 :activate
-            (progress! 0 "activating slot A")
+          (<step! 100 :activate "activating slot A"
             (ab/set-boot-slot! disk :a)))))
 
     {:pack (str pack) :target (str target) :slot :a :seeded (boolean settings)}))

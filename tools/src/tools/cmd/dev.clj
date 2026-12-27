@@ -359,8 +359,7 @@
                   ;; idempotency comes from the install record, not a resident 4.4G pack
                   (rm! dest))))))
 
-      (<step! 100 :migrate
-        (progress! 0 "exporting this slot's settings")
+      (<step! 100 :migrate "exporting this slot's settings"
         (let [commands (export-settings transport)]
 
           (when (empty? commands)
@@ -427,8 +426,7 @@
         (apply sh? :sshpass "-p" password "ssh"
                (concat ssh-opts [host (ctl "upgrade" "boot")])))
 
-      (<step! 80 :await
-        (progress! 0 "waiting for it to drop and come back")
+      (<step! 80 :await "waiting for it to drop and come back"
         (await-reboot! transport (* 60 1000) (* 5 60 1000)))
 
       (<step! 100 :keep

@@ -92,6 +92,9 @@
   (let [span (volatile! nil)]
     (fn [slot event]
       (case (:type event)
+        :started  (if-let [title (get-in event [:opts :title])]
+                    (assoc slot :message title)
+                    slot)
         :progress {:progress (:progress event) :message (:message event)}
         :done     {:progress 100 :message (:message slot)}
         :join     (do
@@ -392,6 +395,8 @@
    task's own, and every reducer gets them on the `:started` event:
 
      (start! t {:name :boot})   ; {:type :started :opts {:id 7 :name :boot}}
+
+   A `:title` in them is the progress message the task starts with.
 
    The claim occurs before this function returns, so competing starts
    fail immediately with `:error/task-running`.

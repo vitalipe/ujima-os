@@ -108,6 +108,17 @@
     (is (settle #(task/finished? t)))))
 
 
+(deftest a-title-in-the-opts-is-the-message-a-task-starts-with
+  (let [gate (promise)
+        t    (task/->task :verify (fn [t] @gate (task/progress! t 40 "checking") :ok))]
+    (is (nil? (get-in @t [:progress :message])) "nothing while cold")
+    (task/start! t {:title "fsck + grow the root fs"})
+    (is (= {:progress 0 :message "fsck + grow the root fs"} (:progress @t)))
+    (deliver gate true)
+    (is (= {:progress 100 :message "checking"} (:progress (task/join!! t)))
+        "its own progress replaces it")))
+
+
 (deftest opts-is-a-slot-like-the-others
   (let [t (-> (task/->task :install (fn [_] :ok))
               (task/with-reducer :opts (fn [opts _] opts) {:name :mine}))]
