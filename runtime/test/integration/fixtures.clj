@@ -57,7 +57,7 @@
       ($! mke2fs -q -t "ext4" -d [root-tree] -F [root-image] [root-size])
 
       ;; frozen :packed-at; the slice entries are computed, so they stay honest
-      (let [snapshot (task/join!! (pack/write! {:boot      boot-image
+      (let [snapshot (task/start!! (pack/write! {:boot      boot-image
                                                :root      root-image
                                                :image     image-facts
                                                :packed-at "2026-01-01T00:00:00Z"}

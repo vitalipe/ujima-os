@@ -1,23 +1,24 @@
 (ns lib.task
   "Observable, single-start tasks for process-like operations.
 
-   A cold task is a description: a name, a function and the reducers added to
-   it. `start!`, or the first `join!!`, brings it to life once. A running task
-   keeps no history: every event runs each reducer on its own slot, and the new
-   snapshot is published in one step.
+   A cold task is a description: a function, its opts and the reducers added to
+   it. `start!` brings it to life once, with opts of its own over the task's. A
+   running task keeps no history: every event runs each reducer on its own slot,
+   and the new snapshot is published in one step.
 
      (def t (-> (->task :fetch f)
                 (with-reducer :seen (fn [n _] (inc n)) 0)))
      (start! t)       ; the body runs on a thread of its own
-     @t               ; => {:id 7 :name :fetch :state :running
+     @t               ; => {:opts {:id 7 :name :fetch} :state :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
      (join!! t)       ; waits for the end, gives the final snapshot
      (result! t)      ; the value, or the body's exception thrown again
+     (start!! t)      ; start! and join!! in one
 
-   A reducer is `(fn [slot-value event])`. The built-in slots are `:state`,
-   `:value`, `:error`, `:progress`, `:started-at` and `:finished-at`; a reducer
-   added on one of them replaces it.
+   A reducer is `(fn [slot-value event])`. The built-in slots are `:opts`,
+   `:state`, `:value`, `:error`, `:progress`, `:started-at` and `:finished-at`;
+   a reducer added on one of them replaces it.
 
    A task is a state machine and `:state` is its state, a slot like the others:
    `:new` until the start, then `:running`, then `:done` or `:error`. What a task
@@ -40,6 +41,10 @@
 
 
 ;; ── the built-in reducers ───────────────────────────────────────────────────
+
+(defn- opts [opts event]
+  (if (= :started (:type event)) (:opts event) opts))
+
 
 (defn- state [state {:keys [type]}]
   (case type
@@ -99,8 +104,9 @@
 
 (defn- built-in
   "The reducers every task starts with: slot -> [reducer initial-value]."
-  []
-  {:state       [state :new]
+  [task-opts]
+  {:opts        [opts task-opts]
+   :state       [state :new]
    :value       [value nil]
    :error       [error nil]
    :progress    [(progress) {:progress 0 :message nil}]
@@ -112,18 +118,16 @@
 
 (defn- cold-state
   "The state a task starts from: the built-in reducers, with the task's own over them."
-  [{:keys [id name reducers]}]
-  (let [reducers (merge (built-in) reducers)]
+  [{:keys [opts reducers]}]
+  (let [reducers (merge (built-in opts) reducers)]
     {:cause    nil
      :reducers (update-vals reducers first)
-     :snapshot (merge {:id id :name name}
-                      (update-vals reducers second))}))
+     :snapshot (update-vals reducers second)}))
 
 
-;; A cold task is what the first four fields say and nothing else; `state*` holds nil
+;; A cold task is what the first three fields say and nothing else; `state*` holds nil
 ;; until the start.
-(defrecord UjimaTask [id          ;; task id
-                      name        ;; task name keyword
+(defrecord UjimaTask [opts        ;; {:id :name}, what `start!` starts from
                       code        ;; (fn [task]), the body
                       reducers    ;; slot -> [reducer initial-value], the ones added to it
                       state*      ;; {:reducers :snapshot :cause} once started; also the lock
@@ -144,6 +148,17 @@
   (:state @task))
 
 
+(defn- task-name [task]
+  (get-in @task [:opts :name]))
+
+
+(defn- must-have-started! [{:keys [state*] :as task}]
+  (when-not @state*
+    (throw
+      (ex-info "Task has not started"
+               {:type :error/task-not-started :task (task-name task)}))))
+
+
 (defn finished?
   "Returns true when the task has ended, as :done or :error."
   [task]
@@ -158,19 +173,15 @@
   ([task slot f]
    (with-reducer task slot f nil))
 
-  ([{:keys [state* name] :as task} slot f init]
-   (when (contains? #{:id :name} slot)
-     (throw
-       (ex-info "This slot is not a reducer's to own"
-                {:type :error/reserved-slot :task name :slot slot})))
+  ([{:keys [state*] :as task} slot f init]
    (when @state*
      (throw
        (ex-info "Cannot add a reducer to a task that has started"
-                {:type :error/task-running :task name :slot slot})))
+                {:type :error/task-running :task (task-name task) :slot slot})))
    (-> task
        (assoc-in [:reducers slot] [f init])
-       (assoc :id         (swap! next-id* inc)
-              :state*     (atom nil)
+       (assoc-in [:opts :id] (swap! next-id* inc))
+       (assoc :state*     (atom nil)
               :followers* (atom #{})))))
 
 
@@ -308,14 +319,14 @@
 (defn result!
   "The value of a task that ended :done; throws the body's own exception for one that
    ended :error, and `:error/task-not-finished` for one that has not ended. Never waits."
-  [{:keys [state* name] :as task}]
+  [{:keys [state*] :as task}]
   (let [{:keys [state value]} @task]
     (case state
       :done  value
       :error (throw (:cause @state*))
       (throw
         (ex-info "Task has not finished"
-                 {:type :error/task-not-finished :task name :state state})))))
+                 {:type :error/task-not-finished :task (task-name task) :state state})))))
 
 
 (defn snapshots
@@ -329,13 +340,10 @@
    reducing function returns a `reduced`. A slow reader skips snapshots, it never holds
    the task up. A task that has not started has nothing to read: reducing it throws
    `:error/task-not-started`."
-  [{:keys [state* followers* name]}]
+  [{:keys [state* followers*] :as task}]
   (reify clojure.lang.IReduceInit
     (reduce [_ f init]
-      (when-not @state*
-        (throw
-          (ex-info "Cannot read the snapshots of a task that has not started"
-                   {:type :error/task-not-started :task name})))
+      (must-have-started! task)
       (let [flag (async/chan (async/dropping-buffer 1))]
         ;; flagged before the first read, so nothing lands in between unseen
         (swap! followers* conj flag)
@@ -360,14 +368,15 @@
 
 (defn- claim!
   "Brings a cold task to life, once: its state, with the :started event already taken."
-  [{:keys [state* name] :as task}]
+  [{:keys [state*] :as task} opts]
   (locking state*
     (when @state*
       (throw
         (ex-info "Cannot start a task that is already started"
                  {:type :error/task-running
-                  :task name})))
-    (reset! state* (step (cold-state task) (stamped {:type :started}) nil))))
+                  :task (task-name task)})))
+    (let [started {:type :started :opts (merge (:opts task) opts)}]
+      (reset! state* (step (cold-state task) (stamped started) nil)))))
 
 
 (defn- execute! [{f :code :as task}]
@@ -379,45 +388,41 @@
 
 (defn start!
   "Claims a cold task and runs its stored code on a thread of its own: the task ends
-   :done with what the code returns, or :error with what it throws.
+   :done with what the code returns, or :error with what it throws. `opts` go over the
+   task's own, and every reducer gets them on the `:started` event:
+
+     (start! t {:name :boot})   ; {:type :started :opts {:id 7 :name :boot}}
 
    The claim occurs before this function returns, so competing starts
    fail immediately with `:error/task-running`.
 
    Returns the started task immediately."
-  [task]
-  (claim! task)
-  (async/thread (execute! task))
-  task)
+  ([task]
+   (start! task nil))
 
-
-(defn- start-when-cold! [task]
-  (when (= :new (task->state task))
-    (try
-      (start! task)
-      (catch clojure.lang.ExceptionInfo e
-        ;; someone else got there first: follow theirs
-        (when-not (= :error/task-running (:type (ex-data e)))
-          (throw e))))))
+  ([task opts]
+   (claim! task opts)
+   (async/thread (execute! task))
+   task))
 
 
 (defn join!!
-  "Blocks until `child` ends and returns its final snapshot. A cold child is started; a
-   running one is followed from where it stands; a finished one is taken as it is. A
-   child that fails is not thrown: its snapshot says so, and `result!` throws.
+  "Blocks until `child`, a started task, ends and returns its final snapshot. A running
+   one is followed from where it stands; a finished one is taken as it is. A child that
+   fails is not thrown: its snapshot says so, and `result!` throws.
 
    With a running parent `task`, the parent's reducers hear of the join once, then of
    each child snapshot this call gets to see, the last one being the child's end:
 
-     {:type :join  :opts {:name :boot :progress-target 6}}
+     {:type :join  :opts {:progress-target 6}}
      {:type :child :child <the child's snapshot>}
 
-   `opts` is the caller's to fill; `:name` defaults to the child's own. The built-in
-   progress reducer maps the child's progress onto the span up to `:progress-target`.
+   `opts` is the caller's to fill. The built-in progress reducer maps the child's
+   progress onto the span up to `:progress-target`.
 
-   Throws `:error/task-not-running` when the parent is not running."
+   Throws `:error/task-not-started` for a cold child, and `:error/task-not-running`
+   when the parent is not running."
   ([child]
-   (start-when-cold! child)
    (run! identity (snapshots child))
    @child)
 
@@ -425,17 +430,26 @@
    (join!! task child nil))
 
   ([task child opts]
+   (must-have-started! child)
    (when-not (takes? (task->state task) :join)
      (throw
        (ex-info "Cannot join child into a task that is not running"
-                {:type :error/task-not-running :task (:name task)})))
+                {:type :error/task-not-running :task (task-name task)})))
 
-   (event! task {:type :join :opts (merge {:name (:name child)} opts)})
-   (start-when-cold! child)
+   (event! task {:type :join :opts opts})
 
    (run! #(event! task {:type :child :child %})
          (snapshots child))
    @child))
+
+
+(defn start!!
+  "`start!`, then `join!!`: runs a cold task to its end and returns its final snapshot."
+  ([task]
+   (start!! task nil))
+
+  ([task opts]
+   (join!! (start! task opts))))
 
 
 (defn ->task
@@ -447,7 +461,6 @@
    - `:partition`
    - `:write-root`
 
-   Construction does not execute `f`. Start the task with `start!`, or pass
-   it cold to `join!!`."
+   Construction does not execute `f`. Start the task with `start!` or `start!!`."
   [name f]
-  (->UjimaTask (swap! next-id* inc) name f {} (atom nil) (atom #{})))
+  (->UjimaTask {:id (swap! next-id* inc) :name name} f {} (atom nil) (atom #{})))

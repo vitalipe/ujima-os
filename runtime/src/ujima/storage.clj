@@ -171,7 +171,7 @@
   [t about]
   (task/start!
     (flow :storage/land
-      (task/join!! t)
+      (task/start!! t)
       (try (handle-event! {:type :storage/landed})
            (catch Throwable e
              (log/error "storage: the pass after a mount failed" (assoc about :error (ex-message e))))))))

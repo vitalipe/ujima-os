@@ -12,7 +12,7 @@
   (:require [clojure.core.async  :as async]
             [lib.hmac            :as hmac]
             [lib.task            :as task]
-            [lib.task.flow       :refer [flow <join!]]
+            [lib.task.flow       :refer [flow]]
             [lib.task.probe      :as probe]
             [malli.core          :as m]
             [schema.ujima.shares :as schema]
@@ -105,12 +105,12 @@
     (task/start!
       (flow :circle/land
 
-        (try (<join! 100 attempt)
-             (catch Throwable e
-               (log/warn "circle: could not read a peer"
-                         {:id    id
-                          :host  (:host args)
-                          :error (ex-message e)})))
+        (let [{:keys [state error]} (task/join!! task* attempt {:progress-target 100})]
+          (when (= :error state)
+            (log/warn "circle: could not read a peer"
+                      {:id    id
+                       :host  (:host args)
+                       :error (:message error)})))
 
         (try (locking lock (act!) (project!))
              (catch Throwable e

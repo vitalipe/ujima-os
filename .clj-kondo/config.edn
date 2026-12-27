@@ -36,5 +36,4 @@
   :unresolved-symbol
   {:exclude [;; a flow's body is given these three by the macro
              (lib.task.flow/flow   [task* progress! error!])
-             (lib.task.flow/flow!  [task* progress! error!])
              (lib.task.flow/<step! [task* progress! error!])]}}}

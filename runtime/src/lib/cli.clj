@@ -278,7 +278,7 @@
   (task/start! t)
   (run! (fn [{:keys [progress message]}]
           (print (format "\r%-16s %3d%%  %-24s"
-                         (str (:name t))
+                         (str (get-in @t [:opts :name]))
                          (int progress)
                          (or message "")))
           (flush))
@@ -290,7 +290,7 @@
 (defn- snapshot->line
   "A snapshot as the one event it stands for. A failure sends its message alone: what
    else it holds may not print as EDN, and one unreadable line is a lost line."
-  [{:keys [name state value error] :as snapshot}]
+  [{:keys [state value error] {:keys [name]} :opts :as snapshot}]
   (let [{:keys [progress message] :as said} (:progress snapshot)]
     (case state
       :done  {:type :done :path [name] :value value}

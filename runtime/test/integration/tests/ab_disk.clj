@@ -135,7 +135,7 @@
 
 (defn test-write-layout! [disk* device]
   (assert= "Layout flow should finish :done"
-           :done (:state (task/join!! (ab/write-ujima-layout! disk*))))
+           :done (:state (task/start!! (ab/write-ujima-layout! disk*))))
   (let [info (require-disk-info! disk*)]
     (assert-layout! info device)
     (assert-empty-slot! info :a)
@@ -190,7 +190,7 @@
 (defn test-install! [disk* pack-file slot expected-installed-slots]
   (let [expected-metadata (pack/manifest pack-file)]
     (assert= "Install flow should finish :done"
-             :done (:state (task/join!! (ab/install-into-slot! disk* pack-file slot))))
+             :done (:state (task/start!! (ab/install-into-slot! disk* pack-file slot))))
     (let [info (require-disk-info! disk*)]
       (doseq [installed-slot expected-installed-slots]
         (assert-installed-slot! info installed-slot expected-metadata)

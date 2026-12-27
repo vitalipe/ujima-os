@@ -23,7 +23,7 @@
 (defn- result-of!!
   "The flow's :done value, or its error thrown."
   [flow]
-  (task/join!! flow)
+  (task/start!! flow)
   (task/result! flow))
 
 
@@ -170,7 +170,7 @@
                                                    (when (= :root image)
                                                      (throw (ex-info "stop here" {:image image})))))]
       (let [unpack (pack/unpack! "a.pack" "/dev/boot" "/dev/root")]
-        (task/join!! unpack)
+        (task/start!! unpack)
         (reset! seen @unpack)))
 
     (is (= [[:write :boot "/dev/boot"]

@@ -1,8 +1,8 @@
 (ns lib.task.flow
   "Macros for constructing task programs and joining nested steps.
 
-   `flow` creates a cold task, while `flow!` constructs a root task and waits
-   for it to end. Nested steps remain cold until joined by their parent."
+   `flow` creates a cold task. Nested steps remain cold until their parent starts
+   and joins them."
   (:require [lib.task :as task]))
 
 
@@ -22,8 +22,8 @@
    - error!
 
    Construction does not run `body`. Start a root task with `task/start!` or
-   `task/join!!`; nested child tasks should be created with `<step!`, and
-   existing external tasks should be joined with `<join!`."
+   `task/start!!`; nested child tasks should be created with `<step!`, and
+   cold tasks made elsewhere should be joined with `<join!`."
   [name & body]
   `(task/->task
      ~name
@@ -43,57 +43,49 @@
          ~@body))))
 
 
-(defmacro flow!
-  "Creates a root flow and waits for it to end with `task/join!!`.
-
-   Returns the finished task: `@` reads its snapshot, `task/result!` its value."
-  [name & body]
-  `(doto (flow ~name ~@body)
-     (task/join!!)))
-
-
 (defn join-child!
-  "What `<join!` expands to: joins `child` into `task` with `opts` and returns it. A child
-   that failed fails the flow with its own exception: its error is the flow's error."
-  [task child opts]
-  (task/join!! task child opts)
+  "What `<join!` expands to: starts cold `child` with `start-opts`, joins it into `task`
+   with `join-opts` and returns it. A child that failed fails the flow with its own
+   exception: its error is the flow's error."
+  [task child start-opts join-opts]
+  (task/join!! task (task/start! child start-opts) join-opts)
   (task/result! child)
   child)
 
 
 (defmacro <join!
-  "Joins an existing child task into the current running flow.
+  "Starts a cold child task and joins it into the current running flow.
 
    `target-progress` is the parent progress value the child should map to when
-   it completes successfully. The child may be cold; `task/join!!` starts it
-   when necessary. With `name`, the parent's reducers see the join under that
-   name, and so does a failure. Returns the child task: `(:value @child)` is
-   what it finished with. A child that failed fails the flow with the child's
-   own exception.
+   it completes successfully. With `name`, the child is started under that
+   name. Returns the child task: `(:value @child)` is what it finished with. A
+   child that failed fails the flow with the child's own exception.
 
-   Must be used inside flow or flow!."
+   A task that is already running is joined with `task/join!!`.
+
+   Must be used inside flow."
   ([target-progress child-expr]
-   `(join-child! ~'task* ~child-expr {:progress-target ~target-progress}))
+   `(join-child! ~'task* ~child-expr nil {:progress-target ~target-progress}))
 
   ([target-progress name child-expr]
-   `(join-child! ~'task* ~child-expr {:name ~name :progress-target ~target-progress})))
+   `(join-child! ~'task* ~child-expr {:name ~name} {:progress-target ~target-progress})))
 
 
 (defmacro <step!
   "Creates a cold child flow and joins it into the current running flow.
 
    `target-progress` is the parent progress value this step should reach when
-   it completes successfully. `task/join!!` owns starting the child. Returns
-   the child task after the blocking join completes.
+   it completes successfully. Returns the child task after the blocking join
+   completes.
 
-   Must be used inside flow or flow!."
+   Must be used inside flow."
   [target-progress name & body]
   `(<join! ~target-progress (flow ~name ~@body)))
 
 
 (comment "example"
 
-  (flow! :install-ujima
+  (flow :install-ujima
 
     (sh! ..)
     (progress! 10 "disks ok")

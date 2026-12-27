@@ -65,9 +65,13 @@
       nil)))
 
 
+(defn- job-id [t]
+  (get-in @t [:opts :id]))
+
+
 (defn- remember! [t entry]
   (swap! jobs* (fn [jobs]
-                 (->> (assoc jobs (:id t) entry)
+                 (->> (assoc jobs (job-id t) entry)
                       (sort-by key)
                       (take-last keep-jobs)
                       (into {})))))
@@ -80,7 +84,7 @@
               (task/with-reducer :replies replies {}))]
     (remember! t {:task t :verb verb :targets targets :app app})
     (task/start! t)
-    (:id t)))
+    (job-id t)))
 
 
 (defn run-local!
@@ -88,7 +92,7 @@
   [app verb t]
   (remember! t {:task t :verb verb :targets [] :app app :local true})
   (task/start! t)
-  (:id t))
+  (job-id t))
 
 
 (defn- shown-status [verb status]
@@ -110,7 +114,7 @@
         data    (into {} (keep (fn [[peer reply]]
                                  (when-let [d (reply-data reply)] [peer d])))
                       replies)]
-    (cond-> {:job      (:id task)
+    (cond-> {:job      (job-id task)
              :verb     verb
              :app      app
              :finished (contains? #{:done :error} state)
