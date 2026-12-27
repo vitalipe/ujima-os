@@ -232,6 +232,31 @@
     (is (= :done (:status @t)) "the others are untouched")))
 
 
+(deftest with-reducer-gives-a-task-of-its-own-and-leaves-the-first-alone
+  (let [base  (task/->task :install (fn [_] :ok))
+        extra (task/with-reducer base :seen (counting :done) 0)]
+    (is (not (identical? base extra)))
+    (is (not= (:id base) (:id extra)))
+    (is (not (contains? @base :seen)))
+    (is (= 0 (:seen @extra)))
+
+    (task/join!! extra)
+    (is (= 1 (:seen @extra)))
+    (is (= :new (task/task->state base)) "starting one does not start the other")
+
+    (is (= :done (:status (task/join!! base))))
+    (is (not (contains? @base :seen)))))
+
+
+(deftest a-cold-task-holds-nothing-live
+  (let [t (-> (task/->task :install (fn [_] :ok))
+              (task/with-reducer :seen (counting :done) 0))]
+    (is (nil? @(:state* t)))
+    (is (= {:seen 0} (update-vals (:reducers t) second)) "the reducers added to it, as data")
+    (is (nil? (task/event! t {:type :note})) "and it takes no event")
+    (is (= 0 (:revision @t)))))
+
+
 (deftest with-reducer-is-for-cold-tasks-and-free-slots
   (let [t (task/->task :install (fn [_] nil))]
     (doseq [slot [:id :name :revision]]
@@ -424,17 +449,13 @@
     (is (empty? @(:followers* t)) "a reader of an ended task leaves nothing behind")))
 
 
-(deftest snapshots-of-a-cold-task-wait-for-its-start
-  (let [t      (task/->task :install (fn [_] :ok))
-        seen   (atom [])
-        reader (future (run! #(swap! seen conj (:status %)) (task/snapshots t)))]
-    (is (settle #(= [:new] @seen)))
-    (Thread/sleep 30)
-    (is (not (realized? reader)) "nobody started it")
-    (task/start! t)
-    (is (nil? (deref reader 3000 :timeout)))
-    (is (= :new (first @seen)))
-    (is (= :done (last @seen)))))
+(deftest a-task-that-has-not-started-has-no-snapshots-to-read
+  (let [t (task/->task :install (fn [_] :ok))]
+    (is (= :error/task-not-started
+           (try (run! identity (task/snapshots t)) (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
+        "no waiting for a start that may never come")
+    (is (empty? @(:followers* t)))
+    (is (= :new (task/task->state t)))))
 
 
 ;; ── the recorder ────────────────────────────────────────────────────────────

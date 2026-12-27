@@ -1,10 +1,10 @@
 (ns lib.task
   "Observable, single-start tasks for process-like operations.
 
-   A task is created cold with its code function and is started once, by
-   `start!` or by the first `join!!`. It keeps no history: every event runs
-   each reducer on its own slot, and the new snapshot is published in one
-   atomic step.
+   A cold task is a description: a name, a function and the reducers added to
+   it. `start!`, or the first `join!!`, brings it to life once. A running task
+   keeps no history: every event runs each reducer on its own slot, and the new
+   snapshot is published in one step.
 
      (def t (-> (->task :fetch f)
                 (with-reducer :seen (fn [n _] (inc n)) 0)))
@@ -105,13 +105,27 @@
 
 ;; ── the task ────────────────────────────────────────────────────────────────
 
+(defn- cold-state
+  "The state a task starts from: the built-in reducers, with the task's own over them."
+  [{:keys [id name reducers]}]
+  (let [reducers (merge (built-in) reducers)]
+    {:phase    :new
+     :cause    nil
+     :reducers (update-vals reducers first)
+     :snapshot (merge {:id id :name name :revision 0}
+                      (update-vals reducers second))}))
+
+
+;; A cold task is what the first four fields say and nothing else; `state*` holds nil
+;; until the start.
 (defrecord UjimaTask [id          ;; task id
                       name        ;; task name keyword
                       code        ;; (fn [task]), the body
-                      state*      ;; {:phase :reducers :snapshot :cause}, one value, also the lock
+                      reducers    ;; slot -> [reducer initial-value], the ones added to it
+                      state*      ;; {:phase :reducers :snapshot :cause} once started; also the lock
                       followers*] ;; the wake-up flags of whoever reads `snapshots`
   clojure.lang.IDeref
-  (deref [_] (:snapshot @state*)))
+  (deref [this] (:snapshot (or @state* (cold-state this)))))
 
 
 (defn task?
@@ -123,7 +137,7 @@
 (defn task->state
   "The task's lifecycle state: :new, :running, :done or :error."
   [{:keys [state*]}]
-  (:phase @state*))
+  (:phase @state* :new))
 
 
 (defn finished?
@@ -133,10 +147,10 @@
 
 
 (defn with-reducer
-  "Adds reducer `f` on `slot` of cold `task`, starting from `init`; a reducer already on
-   that slot is replaced. `f` is `(fn [slot-value event])`: it sees every event of the
-   task once, in order, and nothing else. One that keeps state of its own must be made
-   for this task alone. Returns the task."
+  "Cold `task` with reducer `f` on `slot`, starting from `init`; a reducer already on that
+   slot is replaced. It is a task of its own: `task` is left as it was. `f` is
+   `(fn [slot-value event])`: it sees every event of the task once, in order, and nothing
+   else. One that keeps state of its own must be made for one task alone."
   ([task slot f]
    (with-reducer task slot f nil))
 
@@ -145,15 +159,15 @@
      (throw
        (ex-info "This slot is not a reducer's to own"
                 {:type :error/reserved-slot :task name :slot slot})))
-   (locking state*
-     (when-not (= :new (:phase @state*))
-       (throw
-         (ex-info "Cannot add a reducer to a task that has started"
-                  {:type :error/task-running :task name :slot slot})))
-     (swap! state* #(-> %
-                        (assoc-in [:reducers slot] f)
-                        (assoc-in [:snapshot slot] init))))
-   task))
+   (when @state*
+     (throw
+       (ex-info "Cannot add a reducer to a task that has started"
+                {:type :error/task-running :task name :slot slot})))
+   (-> task
+       (assoc-in [:reducers slot] [f init])
+       (assoc :id         (swap! next-id* inc)
+              :state*     (atom nil)
+              :followers* (atom #{})))))
 
 
 (defn recorder
@@ -193,7 +207,7 @@
 
 
 (defn- step
-  "STATE after EVENT, nil when the gate refuses it: only a cold task starts, only a running
+  "STATE after EVENT, nil when the gate refuses it: only a cold state starts, only a running
    one takes anything else."
   [{:keys [phase reducers snapshot] :as state} event cause]
   (let [type (:type event)]
@@ -221,16 +235,21 @@
       (async/offer! flag true))))
 
 
+(defn- stamped [event]
+  (assoc event :time (java.time.Instant/now)))
+
+
 (defn- commit!
-  "One event at a time: the gate, every reducer once, and the publish, under the task's lock."
+  "One event at a time: the gate, every reducer once, and the publish, under the task's lock.
+   A task that has not started takes nothing."
   [{:keys [state*] :as task} event cause]
   (locking state*
-    (let [event (assoc event :time (java.time.Instant/now))
-          was   @state*]
-      (when-let [now (step was event cause)]
-        (reset! state* now)
-        (wake! task was now)
-        event))))
+    (when-let [was @state*]
+      (let [event (stamped event)]
+        (when-let [now (step was event cause)]
+          (reset! state* now)
+          (wake! task was now)
+          event)))))
 
 
 (defn event!
@@ -278,14 +297,14 @@
 (defn result!
   "The value of a task that ended :done; throws the body's own exception for one that
    ended :error, and `:error/task-not-finished` for one that has not ended. Never waits."
-  [{:keys [state* name]}]
+  [{:keys [state* name] :as task}]
   (let [{:keys [phase cause snapshot]} @state*]
-    (case phase
+    (case (task->state task)
       :done  (:value snapshot)
       :error (throw cause)
       (throw
         (ex-info "Task has not finished"
-                 {:type :error/task-not-finished :task name :state phase})))))
+                 {:type :error/task-not-finished :task name :state (or phase :new)})))))
 
 
 (defn snapshots
@@ -297,10 +316,15 @@
 
    Every reduce is a reader of its own and holds its thread until the task ends or the
    reducing function returns a `reduced`. A slow reader skips revisions, it never holds
-   the task up."
-  [{:keys [state* followers*]}]
+   the task up. A task that has not started has nothing to read: reducing it throws
+   `:error/task-not-started`."
+  [{:keys [state* followers* name]}]
   (reify clojure.lang.IReduceInit
     (reduce [_ f init]
+      (when-not @state*
+        (throw
+          (ex-info "Cannot read the snapshots of a task that has not started"
+                   {:type :error/task-not-started :task name})))
       (let [flag (async/chan (async/dropping-buffer 1))]
         ;; flagged before the first read, so nothing lands in between unseen
         (swap! followers* conj flag)
@@ -323,12 +347,16 @@
 
 ;; ── running ─────────────────────────────────────────────────────────────────
 
-(defn- claim! [{:keys [name] :as task}]
-  (when-not (event! task {:type :started})
-    (throw
-      (ex-info "Cannot start a task that is already started"
-               {:type :error/task-running
-                :task name}))))
+(defn- claim!
+  "Brings a cold task to life, once: its state, with the :started event already taken."
+  [{:keys [state* name] :as task}]
+  (locking state*
+    (when @state*
+      (throw
+        (ex-info "Cannot start a task that is already started"
+                 {:type :error/task-running
+                  :task name})))
+    (reset! state* (step (cold-state task) (stamped {:type :started}) nil))))
 
 
 (defn- execute! [{f :code :as task}]
@@ -411,14 +439,4 @@
    Construction does not execute `f`. Start the task with `start!`, or pass
    it cold to `join!!`."
   [name f]
-  (let [id       (swap! next-id* inc)
-        reducers (built-in)]
-    (->UjimaTask id
-                 name
-                 f
-                 (atom {:phase    :new
-                        :cause    nil
-                        :reducers (update-vals reducers first)
-                        :snapshot (merge {:id id :name name :revision 0}
-                                         (update-vals reducers second))})
-                 (atom #{}))))
+  (->UjimaTask (swap! next-id* inc) name f {} (atom nil) (atom #{})))
