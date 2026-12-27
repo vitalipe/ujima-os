@@ -4,12 +4,12 @@
             [lib.task.flow :refer [flow flow! <join! <step!]]))
 
 
-(defn- steps-seen
-  "A reducer that keeps the :step of every join, in the order they began."
-  [steps {:keys [type step]}]
+(defn- joins-seen
+  "A reducer that keeps the :opts of every join, in the order they began."
+  [joins {:keys [type opts]}]
   (if (= :join type)
-    (conj steps step)
-    steps))
+    (conj joins opts)
+    joins))
 
 
 (deftest flow-creates-a-cold-task-with-task*-bound-on-run
@@ -117,17 +117,17 @@
     (is (= :done (:status @t)))))
 
 
-(deftest a-join's-name-and-target-reach-the-parent-as-its-step
+(deftest a-join's-name-and-target-reach-the-parent-as-its-opts
   (let [t (doto (-> (flow :install
                       (<join! 6 :boot (flow :unpack-to-partition :boot-hash))
                       (<join! 64 (flow :unpack-to-partition :root-hash))
                       (<step! 100 :record nil))
-                    (task/with-reducer :steps steps-seen []))
+                    (task/with-reducer :joins joins-seen []))
             (task/join!!))]
     (is (= [{:name :boot :progress-target 6}
             {:name :unpack-to-partition :progress-target 64}
             {:name :record :progress-target 100}]
-           (:steps @t))
+           (:joins @t))
         "a name given at the join; without one, the child's own")))
 
 
@@ -139,7 +139,7 @@
                 (reset! after true))]
     (is (false? @after))
     (is (= :error/child-error (get-in @t [:error :type])))
-    (is (= {:name :root :progress-target 64} (get-in @t [:error :data :step])))
+    (is (= {:name :root :progress-target 64} (get-in @t [:error :data :opts])))
     (is (= "the medium is faulty" (get-in @t [:error :data :child-error :message])))
     (is (= 6 (get-in @t [:progress :progress])) "what the first step earned stays")))
 
@@ -157,7 +157,7 @@
         "where the child left it")
     (is (= "disk gone" (get-in @t [:error :message])) "the child's own words")
     (is (= {:type        :error/child-error
-            :step        {:name :boot :progress-target 60}
+            :opts        {:name :boot :progress-target 60}
             :child-error {:message "disk gone" :type :disk/gone :data {:type :disk/gone :disk "sda"}}}
            (get-in @t [:error :data])))
     (is (identical? boom (ex-cause (try (task/result! t) (catch Throwable e e)))))))
@@ -181,8 +181,8 @@
     (is (= "the medium is faulty" (get-in @install [:error :message])))
     (is (= :error/child-error (get-in @install [:error :type])))
     (is (= [:unpack :root-check]
-           [(get-in @install [:error :data :step :name])
-            (get-in @install [:error :data :child-error :data :step :name])])
+           [(get-in @install [:error :data :opts :name])
+            (get-in @install [:error :data :child-error :data :opts :name])])
         "and the way down to it is in the data")
     (is (= {:image :root}
            (get-in @install [:error :data :child-error :data :child-error :data])))))

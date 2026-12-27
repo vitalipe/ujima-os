@@ -180,6 +180,6 @@
            @calls)
         "each read-back gets the hash its own write gave")
     (is (= :error (:status @seen)))
-    (is (= {:name :root-check :progress-target 85} (get-in @seen [:error :data :step])))
+    (is (= {:name :root-check :progress-target 85} (get-in @seen [:error :data :opts])))
     (is (= "stop here" (get-in @seen [:error :data :child-error :message])))
     (is (= 65 (get-in @seen [:progress :progress])) "the boot read-back earned its 65, the root one nothing")))

@@ -52,14 +52,14 @@
      (task/join!!)))
 
 
-(defn join-step!
-  "What `<join!` expands to: joins `child` into `task` under `step` and returns it. A
+(defn join-child!
+  "What `<join!` expands to: joins `child` into `task` with `opts` and returns it. A
    child that failed is thrown as `:error/child-error` under its own message, with the
-   step and its error as data and its exception as the cause, so the reason survives
-   any depth."
-  [task child step]
-  (let [step (merge {:name (:name child)} step)]
-    (task/join!! task child step)
+   join's `:opts` and its error as data and its exception as the cause, so the reason
+   survives any depth."
+  [task child opts]
+  (let [opts (merge {:name (:name child)} opts)]
+    (task/join!! task child opts)
     (try
       (task/result! child)
       (catch Throwable cause
@@ -67,7 +67,7 @@
           (throw
             (ex-info (or (:message child-error) "Child task failed")
                      {:type        :error/child-error
-                      :step        step
+                      :opts        opts
                       :child-error child-error}
                      cause)))))
     child))
@@ -80,14 +80,14 @@
    it completes successfully. The child may be cold; `task/join!!` starts it
    when necessary. With `name`, the parent's reducers see the join under that
    name, and so does a failure. Returns the child task: `(:value @child)` is
-   what it finished with. A child that failed fails the flow: see `join-step!`.
+   what it finished with. A child that failed fails the flow: see `join-child!`.
 
    Must be used inside flow or flow!."
   ([target-progress child-expr]
-   `(join-step! ~'task* ~child-expr {:progress-target ~target-progress}))
+   `(join-child! ~'task* ~child-expr {:progress-target ~target-progress}))
 
   ([target-progress name child-expr]
-   `(join-step! ~'task* ~child-expr {:name ~name :progress-target ~target-progress})))
+   `(join-child! ~'task* ~child-expr {:name ~name :progress-target ~target-progress})))
 
 
 (defmacro <step!

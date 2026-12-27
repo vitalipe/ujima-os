@@ -61,9 +61,9 @@
 
 
 (defn- joined
-  "SLOT after a `:join` event: where this task stands (`:from`) and where the step is to
+  "SLOT after a `:join` event: where this task stands (`:from`) and where the join is to
    bring it (`:target`), kept for the `:child` events that follow."
-  [slot {{target :progress-target} :step}]
+  [slot {{target :progress-target} :opts}]
   (if target
     (assoc slot :from (:progress slot) :target target)
     (dissoc slot :from :target)))
@@ -373,10 +373,10 @@
    With a running parent `task`, the parent's reducers hear of the join once, then of
    each child snapshot this call gets to see, the last one being the child's end:
 
-     {:type :join  :step {:name :boot :progress-target 6}}
+     {:type :join  :opts {:name :boot :progress-target 6}}
      {:type :child :child <the child's snapshot>}
 
-   `step` is the caller's to fill; `:name` defaults to the child's own. The built-in
+   `opts` is the caller's to fill; `:name` defaults to the child's own. The built-in
    progress reducer maps the child's progress onto the span up to `:progress-target`.
 
    Throws `:error/task-not-running` when the parent is not running."
@@ -388,13 +388,13 @@
   ([task child]
    (join!! task child nil))
 
-  ([task child step]
+  ([task child opts]
    (when-not (= :running (task->state task))
      (throw
        (ex-info "Cannot join child into a task that is not running"
                 {:type :error/task-not-running :task (:name task)})))
 
-   (event! task {:type :join :step (merge {:name (:name child)} step)})
+   (event! task {:type :join :opts (merge {:name (:name child)} opts)})
    (start-when-cold! child)
 
    (run! #(event! task {:type :child :child %})

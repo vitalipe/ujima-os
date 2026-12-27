@@ -577,7 +577,7 @@
     (is (= {:progress 30 :message "done"} (task/result! parent)))
     (let [events (get-in @parent [:trace :events])]
       (is (= [:started :join :child :done] (mapv :type events)))
-      (is (= {:type :join :step {:name :child :progress-target 30}} (dissoc (events 1) :time))
+      (is (= {:type :join :opts {:name :child :progress-target 30}} (dissoc (events 1) :time))
           "named after the child, and nothing of the child itself")
       (is (= {:type :child :child @child} (dissoc (events 2) :time))))))
 
