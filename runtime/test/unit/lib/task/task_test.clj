@@ -551,6 +551,72 @@
       (is (= "499" (:message (last (butlast events))))))))
 
 
+;; ── the timeline ────────────────────────────────────────────────────────────
+
+(defn- types [timeline]
+  (mapv :type timeline))
+
+
+(deftest a-timeline-keeps-every-event-in-order
+  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10 "a") (task/event! t {:type :note}) :ok))
+              (task/with-reducer :timeline task/timeline))]
+    (is (nil? (:timeline @t)) "nothing while cold")
+    (task/start!! t)
+    (is (= [{:type :started :opts (:opts @t)}
+            {:type :progress :progress 10 :message "a"}
+            {:type :note}
+            {:type :done :value :ok}]
+           (mapv #(dissoc % :time) (:timeline @t))))))
+
+
+(deftest a-joined-child-holds-one-entry-of-a-timeline-its-latest-snapshot
+  (let [gate   (promise)
+        child  (task/->task :write (fn [t] (task/progress! t 30 "half") @gate (task/progress! t 60 "more") :ok))
+        parent (-> (task/->task :install (fn [t] (task/join!! t (task/start! child) {:progress-target 50}) :ok))
+                   (task/with-reducer :timeline task/timeline)
+                   (task/start!))
+        entry  #(peek (:timeline @parent))]
+    (is (settle #(= 30 (get-in (entry) [:child :progress :progress]))))
+    (is (= [:started :join :child] (types (:timeline @parent))) "while it runs, where it stands")
+
+    (deliver gate true)
+    (is (settle #(task/finished? parent)))
+    (is (= [:started :join :child :done] (types (:timeline @parent))))
+    (is (= @child (:child (nth (:timeline @parent) 2))) "its end")))
+
+
+(deftest a-child-with-a-timeline-brings-its-own-events-along
+  (let [leaf   (-> (task/->task :fsck (fn [t] (task/progress! t 50 "checking") :clean))
+                   (task/with-reducer :timeline task/timeline))
+        child  (-> (task/->task :write (fn [t]
+                                         (task/progress! t 30 "a")
+                                         (task/join!! t (task/start! leaf))
+                                         (task/progress! t 60 "b")
+                                         :ok))
+                   (task/with-reducer :timeline task/timeline))
+        parent (-> (task/->task :install (fn [t]
+                                           (task/progress! t 5 "before")
+                                           (task/join!! t (task/start! child))
+                                           (task/progress! t 90 "after")
+                                           :ok))
+                   (task/with-reducer :timeline task/timeline))
+        mine   (:timeline (task/start!! parent))
+        theirs (get-in (nth mine 3) [:child :timeline])]
+    (is (= [:started :progress :join :child :progress :done] (types mine)))
+    (is (= [:started :progress :join :child :progress :done] (types theirs)) "nothing of it is lost")
+    (is (= [:started :progress :done] (types (get-in (nth theirs 3) [:child :timeline])))
+        "and so on down")))
+
+
+(deftest a-timeline-keeps-an-entry-for-each-child
+  (let [child (fn [id %] {:type :child :child {:opts {:id id} :progress {:progress %}}})
+        seen  (fn [events] (mapv (juxt #(get-in % [:child :opts :id]) #(get-in % [:child :progress :progress]))
+                                 (reduce task/timeline nil events)))]
+    (is (= [[1 60] [2 10]] (seen [(child 1 30) (child 1 60) (child 2 10)])) "one after the other")
+    (is (= [[1 30] [2 10] [1 60]] (seen [(child 1 30) (child 2 10) (child 1 60)]))
+        "two at once repeat, neither is overwritten")))
+
+
 ;; ── what a task holds ───────────────────────────────────────────────────────
 
 (defn retained-after

@@ -200,6 +200,23 @@
         {:events events :dropped dropped}))))
 
 
+(defn- same-child? [a b]
+  (and (= :child (:type a) (:type b))
+       (= (get-in a [:child :opts :id])
+          (get-in b [:child :opts :id]))))
+
+
+(defn timeline
+  "A reducer that keeps every event of the task, in order:
+   `(with-reducer task :timeline timeline)`. A joined child holds one entry, its latest
+   snapshot; a child with a timeline of its own brings it along in there."
+  [events event]
+  (let [events (or events [])]
+    (if (same-child? (peek events) event)
+      (conj (pop events) event)
+      (conj events event))))
+
+
 ;; ── one event, one step ─────────────────────────────────────────────────────
 
 (defn- reduced-slots
