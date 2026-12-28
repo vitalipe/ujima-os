@@ -1,6 +1,7 @@
 (ns console.jobs-test
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [console.jobs :as jobs]
+            [lib.observe :as observe]
             [lib.task :as task]
             [lib.task.flow :refer [flow]]))
 
@@ -23,8 +24,8 @@
 (defn- counting-results
   "Runs F while every :peer-result a task takes is noted in PUBLISHED, by peer."
   [published f]
-  (let [event! task/event!]
-    (with-redefs [task/event! (fn [t event]
+  (let [event! observe/event!]
+    (with-redefs [observe/event! (fn [t event]
                                 (let [taken (event! t event)]
                                   (when (and taken (= :peer-result (:type event)))
                                     (swap! published conj (:peer event)))

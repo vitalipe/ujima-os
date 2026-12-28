@@ -7,6 +7,7 @@
    the verb returns data (checks). Jobs carry the :app that started them
    (:circle | :setup) so each panel's view sees only its own actions."
   (:require [clojure.core.async :as async]
+            [lib.observe        :as observe]
             [lib.task           :as task]))
 
 
@@ -47,7 +48,7 @@
           results  (async/chan (max 1 (count peers)))
           deadline (async/timeout reply-timeout-ms)
           reply!   (fn [peer reply]
-                     (task/event! t {:type :peer-result :peer peer :reply reply}))]
+                     (observe/event! t {:type :peer-result :peer peer :reply reply}))]
 
       (doseq [peer peers]
         (ask! send! results peer verb args))
@@ -81,7 +82,7 @@
   "Starts verb against targets on an async thread; returns the job id."
   [send! app verb targets args]
   (let [t (-> (task/->task verb (fanout send! verb targets args))
-              (task/with-reducer :replies replies {}))]
+              (observe/with-reducer :replies replies {}))]
     (remember! t {:task t :verb verb :targets targets :app app})
     (task/start! t)
     (job-id t)))

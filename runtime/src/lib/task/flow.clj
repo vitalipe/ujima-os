@@ -7,9 +7,9 @@
 
 
 (defn flow-error-ex
-  "Creates the structured exception thrown by a flow's `error!` helper."
-  [type message]
-  (ex-info message {:type type}))
+  "What a flow's `error!` helper throws: `label` becomes the task's `:error`."
+  [label message]
+  (ex-info message {:error label}))
 
 
 (defmacro flow
@@ -35,8 +35,8 @@
                             (task/progress! ~'task* progress# message#)))
 
              ~'error!    (fn
-                           ([type# message#]
-                            (throw (flow-error-ex type# message#)))
+                           ([label# message#]
+                            (throw (flow-error-ex label# message#)))
                            ([error#]
                             (throw error#)))]
 
@@ -45,8 +45,8 @@
 
 (defn join-child!
   "What `<join!` expands to: starts cold `child` with `start-opts`, joins it into `task`
-   with `join-opts` and returns it. A child that failed fails the flow with its own
-   exception: its error is the flow's error."
+   with `join-opts` and returns it. A child that failed fails the flow: its error is
+   the flow's error."
   [task child start-opts join-opts]
   (task/join!! task (task/start! child start-opts) join-opts)
   (task/result! child)
@@ -59,7 +59,7 @@
    `target-progress` is the parent progress value the child should map to when
    it completes successfully. With `name`, the child is started under that
    name. Returns the child task: `(:value @child)` is what it finished with. A
-   child that failed fails the flow with the child's own exception.
+   child that failed fails the flow with the child's error.
 
    A task that is already running is joined with `task/join!!`.
 
@@ -112,13 +112,13 @@
       (progress! 90 "a/b patitions created")
 
       (when-not (:ok? (sh ..))
-        (error! :error/patition-table "failed to verify pratition table")))
+        (error! :disk/partition-table "failed to verify pratition table")))
 
 
     (<join! 90 (pack/unpack! ..)) ;; external fn that retutns a task
 
     (when-not (validate! ...)
-      (error! :error/bad-disk "install failed"))
+      (error! :disk/bad "install failed"))
 
     (progress! 100 "system valid")
     {:status ...}))

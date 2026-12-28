@@ -1,5 +1,6 @@
 (ns lib.task.task-test
   (:require [clojure.test :refer [deftest is testing]]
+            [lib.observe :as observe]
             [lib.task :as task]))
 
 
@@ -18,6 +19,12 @@
 
 (defn- progress-of [t]
   (select-keys (:progress @t) [:progress :message]))
+
+
+(defn- readers
+  "How many readers wait on T for its next snapshot."
+  [t]
+  (count (.getWatches ^clojure.lang.Atom (:state* t))))
 
 
 (defn- counting
@@ -51,7 +58,7 @@
 (deftest a-cold-task-takes-no-events
   (let [t (task/->task :install (fn [_] nil))]
     (is (nil? (task/progress! t 40 "early")))
-    (is (nil? (task/event! t {:type :anything})))
+    (is (nil? (observe/event! t {:type :anything})))
     (is (= :new (:state @t)))
     (is (= {:progress 0 :message nil} (:progress @t)))))
 
@@ -68,10 +75,10 @@
                             (task/start! t)
                             :started
                             (catch clojure.lang.ExceptionInfo e
-                              (:type (ex-data e))))))
+                              (:error (ex-data e))))))
                       (range 4))]
       (deliver go true)
-      (is (= {:started 1 :error/task-running 3}
+      (is (= {:started 1 :task/running 3}
              (frequencies (map #(deref % 3000 :timeout) tries))))
       (is (settle #(task/finished? t)))
       (is (= 1 @runs)))))
@@ -82,8 +89,8 @@
         t    (task/->task :install (fn [_] @gate :ok))]
     (is (identical? t (task/start! t)) "returns the task")
     (is (= :running (task/task->state t)) "claimed already")
-    (is (= :error/task-running
-           (try (task/start! t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+    (is (= :task/running
+           (try (task/start! t) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
     (deliver gate true)
     (is (settle #(task/finished? t)))
     (is (= :ok (task/result! t)))))
@@ -92,7 +99,7 @@
 (deftest opts-given-at-the-start-go-over-the-task's-own
   (let [gate (promise)
         t    (-> (task/->task :unpack-to-partition (fn [_] @gate :ok))
-                 (task/with-reducer :timeline task/timeline))
+                 (observe/with-reducer :timeline task/timeline))
         id   (get-in @t [:opts :id])]
     (is (= {:id id :name :unpack-to-partition} (:opts @t)) "what it was made with, while cold")
 
@@ -102,7 +109,7 @@
            (dissoc (first (:timeline @t)) :time))
         "every reducer gets them on the start")
 
-    (task/event! t {:type :join :opts {:progress-target 50}})
+    (observe/event! t {:type :join :opts {:progress-target 50}})
     (is (= :boot (get-in @t [:opts :name])) "a join's opts are the join's, not the task's")
     (deliver gate true)
     (is (settle #(task/finished? t)))))
@@ -121,7 +128,7 @@
 
 (deftest opts-is-a-slot-like-the-others
   (let [t (-> (task/->task :install (fn [_] :ok))
-              (task/with-reducer :opts (fn [opts _] opts) {:name :mine}))]
+              (observe/with-reducer :opts (fn [opts _] opts) {:name :mine}))]
     (is (= {:name :mine} (:opts (task/start!! t))) "nothing is reserved")))
 
 
@@ -141,8 +148,8 @@
         t    (task/->task :install (fn [_] (swap! runs inc)))
         end  (task/start!! t)]
     (doseq [start [task/start! task/start!!]]
-      (is (= :error/task-running
-             (try (start t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+      (is (= :task/running
+             (try (start t) (catch clojure.lang.ExceptionInfo e (:error (ex-data e)))))))
     (is (= end (within #(task/join!! t))) "joining it again gives the same end, at once")
     (is (= 1 @runs))))
 
@@ -152,12 +159,12 @@
         gate   (promise)
         t      (task/start! (task/->task :install (fn [_] (swap! runs inc) @gate :ok)))
         joined (mapv (fn [_] (future (task/join!! t))) (range 3))]
-    (is (settle #(= 3 (count @(:followers* t)))))
+    (is (settle #(= 3 (readers t))))
     (is (not-any? realized? joined) "it blocks while the task runs")
     (deliver gate true)
     (is (= [:done :done :done] (mapv #(:state (deref % 3000 nil)) joined)))
     (is (= 1 @runs))
-    (is (empty? @(:followers* t)))))
+    (is (zero? (readers t)))))
 
 
 ;; ── reading: the snapshot, the value, the error ─────────────────────────────
@@ -168,8 +175,8 @@
     (is (settle #(= 30 (get-in @t [:progress :progress]))))
     (is (= :running (within #(:state @t))))
     (is (nil? (within #(:value @t))))
-    (is (= :error/task-not-finished
-           (within #(try (task/result! t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+    (is (= :task/not-finished
+           (within #(try (task/result! t) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
         "result! says so, it does not wait either")
     (deliver gate true)
     (is (settle #(task/finished? t)))))
@@ -184,33 +191,72 @@
 
 
 (deftest a-body-that-throws-ends-the-task-as-error
-  (let [boom (ex-info "disk gone" {:type :disk/gone :disk "sda"})
-        t    (task/->task :install (fn [_] (throw boom)))]
+  (let [t (task/->task :install (fn [_] (throw (ex-info "disk gone" {:error :disk/gone :disk "sda"}))))]
 
     (is (= :error (:state (task/start!! t))) "start!! returns; the failure is on the task")
-    (is (= {:message "disk gone" :type :disk/gone :data {:type :disk/gone :disk "sda"}}
+    (is (= {:error     :disk/gone
+            :message   "disk gone"
+            :disk      "sda"
+            :exception {:class "clojure.lang.ExceptionInfo"}}
            (:error @t))
-        "the snapshot holds data, not the Throwable")
+        "what was thrown, its message, and the exception as data")
     (is (nil? (:value @t)))
     (is (some? (:finished-at @t)))
-    (is (identical? boom (try (task/result! t) (catch Throwable e e)))
-        "result! throws the body's own exception")))
+    (let [thrown (try (task/result! t) (catch clojure.lang.ExceptionInfo e e))]
+      (is (= "disk gone" (ex-message thrown)))
+      (is (= (dissoc (:error @t) :message) (ex-data thrown)) "result! throws the error, made from the map"))))
 
 
-(deftest an-error-without-data-or-message-still-reads
-  (is (= {:message "plain"}
+(deftest an-error-without-a-label-or-a-message-still-reads
+  (is (= {:error :task/failed :message "plain" :exception {:class "java.lang.Exception"}}
          (:error (task/start!! (task/->task :t (fn [_] (throw (Exception. "plain"))))))))
-  (is (= {:message "task failed"}
-         (:error (task/start!! (task/->task :t (fn [_] (throw (Exception.)))))))))
+  (is (= {:error :task/failed :message "java.lang.Exception" :exception {:class "java.lang.Exception"}}
+         (:error (task/start!! (task/->task :t (fn [_] (throw (Exception.)))))))
+      "the class stands in for a missing message"))
+
+
+(deftest an-error-keeps-the-causes-of-its-exception-as-data
+  (let [cause (java.io.FileNotFoundException. "/no/such/file")
+        t     (task/->task :read
+                           (fn [_]
+                             (throw (ex-info "Could not read the pack head"
+                                             {:error :pack/unreadable}
+                                             (RuntimeException. "wrapped" cause)))))]
+    (is (= {:class "clojure.lang.ExceptionInfo"
+            :cause {:class   "java.lang.RuntimeException"
+                    :message "wrapped"
+                    :cause   {:class "java.io.FileNotFoundException" :message "/no/such/file"}}}
+           (get-in (task/start!! t) [:error :exception])))
+    (is (= (:error @t) (read-string (pr-str (:error @t)))) "plain data: it prints and reads back")))
+
+
+(deftest an-error-event-ends-a-task-with-no-exception-involved
+  (let [gate  (promise)
+        tried (promise)
+        t     (task/start! (task/->task :read (fn [t] @gate (deliver tried (task/done! t :late)))))]
+    (is (some? (task/error! t {:error :peer/gone :message "The peer went away" :peer "e97b"})))
+    (is (= :error (:state @t)))
+    (is (= {:error :peer/gone :message "The peer went away" :peer "e97b"} (:error @t)))
+    (is (= ["The peer went away" {:error :peer/gone :peer "e97b"}]
+           (try (task/result! t) (catch clojure.lang.ExceptionInfo e [(ex-message e) (ex-data e)]))))
+    (deliver gate true)
+    (is (nil? (deref tried 3000 :timeout)) "the body runs on, and what it says later is refused"))
+
+  (testing "an error with no label gets the general one"
+    (let [gate (promise)
+          t    (task/start! (task/->task :read (fn [_] @gate)))]
+      (task/error! t {:message "gave up"})
+      (is (= {:error :task/failed :message "gave up"} (:error @t)))
+      (deliver gate true))))
 
 
 (deftest a-finished-task-takes-nothing-more
   (let [t     (task/->task :install (fn [t] (task/progress! t 40 "almost") :ok))
         final (task/start!! t)]
     (is (nil? (task/progress! t 99 "late")))
-    (is (nil? (task/event! t {:type :anything})))
+    (is (nil? (observe/event! t {:type :anything})))
     (is (nil? (task/done! t :again)))
-    (is (nil? (task/error! t (Exception. "late"))))
+    (is (nil? (task/error! t {:message "late"})))
     (is (identical? final @t))
     (is (= :ok (task/result! t)))))
 
@@ -247,8 +293,8 @@
 ;; ── reducers ────────────────────────────────────────────────────────────────
 
 (deftest with-reducer-adds-a-slot-every-event-reaches
-  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10) (task/event! t {:type :note}) :ok))
-              (task/with-reducer :types (fn [types event] (conj types (:type event))) []))]
+  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10) (observe/event! t {:type :note}) :ok))
+              (observe/with-reducer :types (fn [types event] (conj types (:type event))) []))]
     (is (= [] (:types @t)) "the initial value is there while cold")
     (task/start!! t)
     (is (= [:started :progress :note :done] (:types @t)))))
@@ -256,7 +302,7 @@
 
 (deftest with-reducer-replaces-a-built-in-one
   (let [t (-> (task/->task :install (fn [t] (task/progress! t 10 "loud") :ok))
-              (task/with-reducer :progress
+              (observe/with-reducer :progress
                 (fn [shouted event]
                   (if (= :progress (:type event)) (.toUpperCase ^String (:message event)) shouted))
                 ""))]
@@ -265,77 +311,20 @@
     (is (= :done (:state @t)) "the others are untouched")))
 
 
-(deftest a-reducer-on-:state-can-add-states-of-its-own
-  (let [move   (promise)
-        end    (promise)
-        states (fn [state {:keys [type to]}]
-                 (case type
-                   :started :warming
-                   :move    to
-                   :done    :done
-                   :error   :error
-                   state))
-        t      (-> (task/->task :machine (fn [t]
-                                           @move
-                                           (task/event! t {:type :move :to :cooling})
-                                           @end
-                                           :ok))
-                   (task/with-reducer :state states :new)
-                   (task/start!))]
-    (is (= :warming (task/task->state t)) "its own word for started")
-    (is (some? (task/progress! t 20 "still taking events")) "a state that is not an end takes events")
-    (is (= :error/task-running
-           (try (task/start! t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
-
-    (deliver move true)
-    (is (settle #(= :cooling (task/task->state t))))
-    (is (false? (task/finished? t)))
-
-    (deliver end true)
-    (is (= :done (:state (within #(task/join!! t)))))
-    (is (nil? (task/progress! t 99 "late")) "and :done is an end as ever")
-    (is (= :ok (task/result! t)))))
-
-
-(deftest with-reducer-gives-a-task-of-its-own-and-leaves-the-first-alone
-  (let [base  (task/->task :install (fn [_] :ok))
-        extra (task/with-reducer base :seen (counting :done) 0)]
-    (is (not (identical? base extra)))
-    (is (not= (get-in @base [:opts :id]) (get-in @extra [:opts :id])))
-    (is (not (contains? @base :seen)))
-    (is (= 0 (:seen @extra)))
-
-    (task/start!! extra)
-    (is (= 1 (:seen @extra)))
-    (is (= :new (task/task->state base)) "starting one does not start the other")
-
-    (is (= :done (:state (task/start!! base))))
-    (is (not (contains? @base :seen)))))
-
-
-(deftest a-cold-task-holds-nothing-live
-  (let [t (-> (task/->task :install (fn [_] :ok))
-              (task/with-reducer :seen (counting :done) 0))]
-    (is (nil? @(:state* t)))
-    (is (= {:seen 0} (update-vals (:reducers t) second)) "the reducers added to it, as data")
-    (is (nil? (task/event! t {:type :note})) "and it takes no event")
-    (is (nil? @(:state* t)))))
-
-
 (deftest with-reducer-is-for-cold-tasks
   (let [t (task/->task :install (fn [_] nil))]
     (task/start!! t)
-    (is (= :error/task-running
-           (try (task/with-reducer t :late (fn [v _] v))
-                (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+    (is (= :task/running
+           (try (observe/with-reducer t :late (fn [v _] v))
+                (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
     (is (not (contains? @t :late)))))
 
 
 (deftest all-slots-of-one-event-are-published-together
   (let [gate    (promise)
         t       (-> (task/->task :busy (fn [_] @gate :ok))
-                    (task/with-reducer :ticks (counting :tick) 0)
-                    (task/with-reducer :sum (fn [n e] (if (= :tick (:type e)) (+ n (:n e)) n)) 0)
+                    (observe/with-reducer :ticks (counting :tick) 0)
+                    (observe/with-reducer :sum (fn [n e] (if (= :tick (:type e)) (+ n (:n e)) n)) 0)
                     (task/start!))
         reader  (future
                   (loop [last-ticks 0 whole? true ordered? true]
@@ -345,7 +334,7 @@
                       (if (= :running state)
                         (recur ticks whole? ordered?)
                         {:whole? whole? :ordered? ordered?}))))
-        writers (mapv (fn [_] (future (dotimes [_ 500] (task/event! t {:type :tick :n 2}))))
+        writers (mapv (fn [_] (future (dotimes [_ 500] (observe/event! t {:type :tick :n 2}))))
                       (range 8))]
 
     (doseq [w writers] (deref w 10000 :timeout))
@@ -364,70 +353,81 @@
                             (task/progress! t 10 "same")
                             (swap! seen conj @t)
                             (is (some? (task/progress! t 10 "same")) "taken all the same")
-                            (is (some? (task/event! t {:type :nobody-listens})))
+                            (is (some? (observe/event! t {:type :nobody-listens})))
                             (swap! seen conj @t)))]
     (task/start!! t)
     (is (identical? (first @seen) (second @seen)) "the very same snapshot, not an equal one")))
 
 
-(deftest a-reducer-that-throws-is-an-ordinary-exception
-  (testing "on an event of the body: nothing is published, the body sees it, the task fails"
+(deftest a-reducer-that-throws-ends-the-task
+  (testing "on an event of the body: the event is dropped, the task ends, the body gets the throw"
     (let [caught (atom nil)
           t      (-> (task/->task :install
                                   (fn [t]
                                     (task/progress! t 10 "fine")
-                                    (let [before @t]
-                                      (try
-                                        (task/event! t {:type :bad})
-                                        (catch clojure.lang.ExceptionInfo e
-                                          (reset! caught [(ex-data e) (identical? before @t) (progress-of t)])
-                                          (throw e))))))
-                     (task/with-reducer :fragile
+                                    (try
+                                      (observe/event! t {:type :bad :n 1})
+                                      (catch clojure.lang.ExceptionInfo e
+                                        (reset! caught [(:error (ex-data e)) (:state @t) (progress-of t)])
+                                        (throw e)))))
+                     (observe/with-reducer :fragile
                        (fn [n event] (if (= :bad (:type event)) (throw (Exception. "no")) (inc n)))
                        0))]
       (task/start!! t)
-      (is (= [{:type :error/reducer-failed :slot :fragile :event :bad}
-              true
-              {:progress 10 :message "fine"}]
-             @caught))
-      (is (= :error (:state @t)))
-      (is (= :error/reducer-failed (get-in @t [:error :type])) "told apart from a body's own failure")
-      (is (= "no" (ex-message (ex-cause (try (task/result! t) (catch Throwable e e))))))))
+      (is (= [:task/reducer-failed :error {:progress 10 :message "fine"}] @caught)
+          "ended already when the body hears of it")
+      (let [{:keys [error]} @t]
+        (is (= :task/reducer-failed (:error error)) "told apart from a body's own failure")
+        (is (= "Reducer :fragile failed on :bad: no" (:message error)))
+        (is (= :fragile (:slot error)))
+        (is (= {:type :bad :n 1} (dissoc (:event error) :time)) "the whole event it failed on")
+        (is (= {:class "clojure.lang.ExceptionInfo"
+                :cause {:class "java.lang.Exception" :message "no"}}
+               (:exception error))))))
 
-  (testing "on :started: the run throws and the task stays cold"
+  (testing "on an event from outside: the task ends too, and the sender gets the throw"
+    (let [gate (promise)
+          t    (-> (task/->task :install (fn [_] @gate :ok))
+                   (observe/with-reducer :fragile
+                     (fn [n event] (if (= :bad (:type event)) (throw (Exception. "no")) n))
+                     :kept)
+                   (task/start!))]
+      (is (= :task/reducer-failed
+             (try (observe/event! t {:type :bad}) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
+      (is (= :error (:state @t)))
+      (is (= :task/reducer-failed (get-in @t [:error :error])))
+      (deliver gate true)))
+
+  (testing "on :started: the task ends before its body runs"
     (let [ran (atom false)
           t   (-> (task/->task :install (fn [_] (reset! ran true)))
-                  (task/with-reducer :fragile (fn [_ _] (throw (Exception. "no")))))]
-      (is (= :error/reducer-failed
-             (try (task/start! t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
-      (is (= :error/reducer-failed
-             (within #(try (task/start!! t) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
-          "start!! does not wait for a task that cannot start")
-      (is (= :new (task/task->state t)))
+                  (observe/with-reducer :fragile (fn [_ _] (throw (Exception. "no")))))]
+      (is (= :task/reducer-failed
+             (try (task/start! t) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
+      (is (= :error (task/task->state t)))
+      (is (= :started (get-in @t [:error :event :type])))
       (is (false? @ran))))
 
-  (testing "on :done: the task ends as :error"
+  (testing "on :done: the task ends as :error, and its value is not kept"
     (let [t (-> (task/->task :install (fn [_] :ok))
-                (task/with-reducer :fragile
+                (observe/with-reducer :fragile
                   (fn [n event] (if (= :done (:type event)) (throw (Exception. "no")) n))
                   :kept))]
-      (is (= :error (:state (task/start!! t))))
-      (is (= {:type :error/reducer-failed :slot :fragile :event :done} (get-in @t [:error :data])))
+      (is (= :error (:state (within #(task/start!! t)))))
+      (is (= [:task/reducer-failed :fragile :done]
+             ((juxt :error :slot (comp :type :event)) (:error @t))))
       (is (nil? (:value @t)))))
 
-  (testing "on :error: the task still ends, and the reducer keeps what it had"
-    (let [boom (Exception. "the body's own")
-          t    (-> (task/->task :install (fn [_] (throw boom)))
-                   (task/with-reducer :fragile
-                     (fn [n event] (if (= :error (:type event)) (throw (Exception. "no")) n))
-                     :kept))]
+  (testing "on :error: the task ends for the reducer, and what it was failing with is in the event"
+    (let [t (-> (task/->task :install (fn [_] (throw (ex-info "no space left" {:error :disk/full}))))
+                (observe/with-reducer :fragile
+                  (fn [n event] (if (= :error (:type event)) (throw (Exception. "no")) n))
+                  :kept))]
       (is (= :error (within #(:state (task/start!! t)))))
-      (is (= :kept (:fragile @t)))
-      (is (= {:message "the body's own"} (:error @t)))
-      (is (identical? boom (try (task/result! t) (catch Throwable e e))))
-      (is (= [[{:type :error/reducer-failed :slot :fragile :event :error} "no"]]
-             (mapv (juxt ex-data (comp ex-message ex-cause)) (.getSuppressed boom)))
-          "the reducer's own failure rides on the body's exception"))))
+      (is (= :kept (:fragile @t)) "on that last event a reducer that throws keeps its slot")
+      (is (= :task/reducer-failed (get-in @t [:error :error])))
+      (is (= {:error :disk/full :message "no space left" :exception {:class "clojure.lang.ExceptionInfo"}}
+             (get-in @t [:error :event :error]))))))
 
 
 ;; ── snapshots: waiting on a task ────────────────────────────────────────────
@@ -468,7 +468,7 @@
 (deftest snapshots-that-nobody-reduces-cost-the-task-nothing
   (let [t      (task/->task :install (fn [t] (dotimes [i 2000] (task/progress! t (mod i 100) (str i))) :ok))
         unread (task/snapshots t)]
-    (is (empty? @(:followers* t)) "nobody reads until somebody reduces")
+    (is (zero? (readers t)) "nobody reads until somebody reduces")
     (is (= :done (within #(:state (task/start!! t)))) "2000 updates, none taken")
     (is (= [@t] (within #(into [] unread))) "made before the task ran, reduced after it ended")
     (is (= [@t] (within #(into [] unread))) "and it can be reduced again")))
@@ -491,9 +491,9 @@
   (let [gate (promise)
         t    (task/start! (task/->task :install (fn [_] @gate :ok)))]
     (is (= :running (:state (first-of (task/snapshots t)))))
-    (is (empty? @(:followers* t)) "it stopped after one snapshot")
+    (is (zero? (readers t)) "it stopped after one snapshot")
     (is (thrown? Exception (reduce (fn [_ _] (throw (ex-info "reader broke" {}))) nil (task/snapshots t))))
-    (is (empty? @(:followers* t)) "it threw")
+    (is (zero? (readers t)) "it threw")
     (is (= :running (:state @t)) "and the task goes on")
     (deliver gate true)))
 
@@ -504,21 +504,21 @@
         reader #(future (count (into [] (task/snapshots t))))
         one    (reader)
         other  (reader)]
-    (is (settle #(= 2 (count @(:followers* t)))))
+    (is (settle #(= 2 (readers t))))
     (deliver gate true)
     (is (pos? (deref one 3000 0)))
     (is (pos? (deref other 3000 0)) "two readers: nobody takes the other's ending")
-    (is (empty? @(:followers* t)))
+    (is (zero? (readers t)))
     (is (= [@t] (within #(into [] (task/snapshots t)))))
-    (is (empty? @(:followers* t)) "a reader of an ended task leaves nothing behind")))
+    (is (zero? (readers t)) "a reader of an ended task leaves nothing behind")))
 
 
 (deftest a-task-that-has-not-started-has-no-snapshots-to-read
   (let [t (task/->task :install (fn [_] :ok))]
-    (is (= :error/task-not-started
-           (try (run! identity (task/snapshots t)) (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
+    (is (= :task/not-started
+           (try (run! identity (task/snapshots t)) (catch clojure.lang.ExceptionInfo e (:error (ex-data e)))))
         "no waiting for a start that may never come")
-    (is (empty? @(:followers* t)))
+    (is (zero? (readers t)))
     (is (= :new (task/task->state t)))))
 
 
@@ -529,8 +529,8 @@
 
 
 (deftest a-timeline-keeps-every-event-in-order
-  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10 "a") (task/event! t {:type :note}) :ok))
-              (task/with-reducer :timeline task/timeline))]
+  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10 "a") (observe/event! t {:type :note}) :ok))
+              (observe/with-reducer :timeline task/timeline))]
     (is (nil? (:timeline @t)) "nothing while cold")
     (task/start!! t)
     (is (= [{:type :started :opts (:opts @t)}
@@ -547,7 +547,7 @@
   (let [gate   (promise)
         child  (task/->task :write (fn [t] (task/progress! t 30 "half") @gate (task/progress! t 60 "more") :ok))
         parent (-> (task/->task :install (fn [t] (task/join!! t (task/start! child) {:progress-target 50}) :ok))
-                   (task/with-reducer :timeline task/timeline)
+                   (observe/with-reducer :timeline task/timeline)
                    (task/start!))
         entry  #(peek (:timeline @parent))]
     (is (settle #(= 30 (get-in (entry) [:child :progress :progress]))))
@@ -561,19 +561,19 @@
 
 (deftest a-child-with-a-timeline-brings-its-own-events-along
   (let [leaf   (-> (task/->task :fsck (fn [t] (task/progress! t 50 "checking") :clean))
-                   (task/with-reducer :timeline task/timeline))
+                   (observe/with-reducer :timeline task/timeline))
         child  (-> (task/->task :write (fn [t]
                                          (task/progress! t 30 "a")
                                          (task/join!! t (task/start! leaf))
                                          (task/progress! t 60 "b")
                                          :ok))
-                   (task/with-reducer :timeline task/timeline))
+                   (observe/with-reducer :timeline task/timeline))
         parent (-> (task/->task :install (fn [t]
                                            (task/progress! t 5 "before")
                                            (task/join!! t (task/start! child))
                                            (task/progress! t 90 "after")
                                            :ok))
-                   (task/with-reducer :timeline task/timeline))
+                   (observe/with-reducer :timeline task/timeline))
         mine   (:timeline (task/start!! parent))
         theirs (get-in (nth mine 3) [:child :timeline])]
     (is (= [:started :progress :join :child :progress :done] (types mine)))
@@ -601,19 +601,19 @@
                            (fn [t]
                              (dotimes [i n]
                                (task/progress! t (mod i 101) "working")
-                               (task/event! t {:type :seen :peer (mod i 100)}))))
-              (task/with-reducer :peers
+                               (observe/event! t {:type :seen :peer (mod i 100)}))))
+              (observe/with-reducer :peers
                 (fn [peers event] (if (= :seen (:type event)) (assoc peers (:peer event) true) peers))
                 {}))]
     (task/start!! t)
-    @(:state* t)))
+    t))
 
 
 (defn bounded?
-  "True when STATE holds only the snapshot: no slot larger than the 100 peers."
-  [{:keys [snapshot] :as state}]
-  (and (= #{:reducers :snapshot :cause} (set (keys state)))
-       (every? #(or (not (coll? %)) (<= (count %) 100)) (vals snapshot))))
+  "True when TASK holds only its snapshot: no slot larger than the 100 peers."
+  [task]
+  (and (= #{:reducers :state* :code} (set (keys task)))
+       (every? #(or (not (coll? %)) (<= (count %) 100)) (vals @task))))
 
 
 (deftest a-task-holds-its-snapshot-and-no-history
@@ -621,9 +621,9 @@
         many (retained-after 50000)]
     (is (bounded? few))
     (is (bounded? many))
-    (is (= (set (keys (:snapshot few))) (set (keys (:snapshot many)))))
-    (is (= 10 (count (get-in few [:snapshot :peers]))))
-    (is (= 100 (count (get-in many [:snapshot :peers]))) "100,000 events later: the same 100 entries")))
+    (is (= (set (keys @few)) (set (keys @many))))
+    (is (= 10 (count (:peers @few))))
+    (is (= 100 (count (:peers @many))) "100,000 events later: the same 100 entries")))
 
 
 ;; ── join ────────────────────────────────────────────────────────────────────
@@ -646,7 +646,7 @@
     (is (settle #(task/finished? parent)))
     (is (= {:progress 50 :message "done"} (task/result! parent)) "the child's :done earns the target")
     (is (= :child-value (:value @child)))
-    (is (empty? @(:followers* child)))))
+    (is (zero? (readers child)))))
 
 
 (deftest join!!-leaves-the-message-alone-until-the-child-speaks
@@ -674,8 +674,8 @@
                                          :late)))
         _      (settle #(= 50 (get-in @child [:progress :progress])))
         parent (-> (task/->task :parent (fn [p] (task/join!! p child {:progress-target 80}) nil))
-                   (task/with-reducer :joins (counting :join) 0)
-                   (task/with-reducer :updates (counting :child) 0)
+                   (observe/with-reducer :joins (counting :join) 0)
+                   (observe/with-reducer :updates (counting :child) 0)
                    (task/start!))]
 
     (is (settle #(= 40 (get-in @parent [:progress :progress]))) "half of the 80 to go")
@@ -695,7 +695,7 @@
                                 (fn [p]
                                   (task/join!! p child {:progress-target 30})
                                   (progress-of p)))
-                   (task/with-reducer :timeline task/timeline))]
+                   (observe/with-reducer :timeline task/timeline))]
     (is (= :done (within #(:state (task/start!! parent)))))
     (is (= {:progress 30 :message "done"} (task/result! parent)))
     (let [events (:timeline @parent)]
@@ -712,7 +712,7 @@
                                 (fn [p]
                                   (task/progress! p 10 "before")
                                   (task/join!! p (task/start! child) {:progress-target 50})))
-                   (task/with-reducer :joins (counting :join) 0)
+                   (observe/with-reducer :joins (counting :join) 0)
                    (task/start!))]
     (is (settle #(= 1 (:joins @parent))))
     (is (settle #(= {:progress 30 :message "half"} (:progress @parent)))
@@ -743,10 +743,10 @@
                  (let [n (volatile! 0)]
                    (fn [_ event] (if (= :tick (:type event)) (vswap! n inc) @n))))
         t      (-> (task/->task :install (fn [_] @gate :ok))
-                   (task/with-reducer :took (took) 0)
+                   (observe/with-reducer :took (took) 0)
                    (task/start!))
         go     (promise)
-        senders (mapv (fn [_] (future @go (dotimes [_ 500] (task/event! t {:type :tick})))) (range 8))]
+        senders (mapv (fn [_] (future @go (dotimes [_ 500] (observe/event! t {:type :tick})))) (range 8))]
     (deliver go true)
     (run! #(deref % 5000 nil) senders)
     (is (= 4000 (:took @t)) "a reducer with state of its own counted no event twice")
@@ -793,7 +793,7 @@
     (deliver (gates 2) true)
     (is (settle #(task/finished? parent)))
     (is (= [0 1 2] (task/result! parent)))
-    (is (every? #(empty? @(:followers* %)) children))))
+    (is (every? #(zero? (readers %)) children))))
 
 
 (deftest a-finished-child-cannot-move-its-parent-again
@@ -808,13 +808,13 @@
     (is (nil? (task/progress! child 99 "late")) "the child is over")
     (Thread/sleep 20)
     (is (= {:progress 45 :message "on my own"} (progress-of parent)))
-    (is (empty? @(:followers* child)))
+    (is (zero? (readers child)))
     (deliver gate true)
     (is (settle #(task/finished? parent)))))
 
 
 (deftest join!!-gives-a-failed-child's-end-and-does-not-throw
-  (let [boom   (ex-info "disk gone" {:type :disk/gone :disk "sda"})
+  (let [boom   (ex-info "disk gone" {:error :disk/gone :disk "sda"})
         child  (task/->task :write (fn [c] (task/progress! c 50 "half written") (throw boom)))
         parent (task/->task :install
                             (fn [p]
@@ -824,8 +824,8 @@
     (is (= :done (:state (within #(task/start!! parent)))) "whether a failed child fails its parent is the parent's call")
     (is (= [:error "disk gone" {:progress 35 :message "half written"}] (task/result! parent))
         "the parent stands where the child left it")
-    (is (identical? boom (try (task/result! child) (catch Throwable e e))))
-    (is (empty? @(:followers* child)))))
+    (is (= :disk/gone (try (task/result! child) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
+    (is (zero? (readers child)))))
 
 
 (deftest an-event-that-changes-nothing-wakes-no-reader
@@ -834,7 +834,7 @@
         seen  (atom [])
         _     (future (run! #(swap! seen conj (:state %)) (task/snapshots t)))]
     (is (settle #(= [:running] @seen)))
-    (dotimes [_ 50] (task/event! t {:type :nobody-listens}))
+    (dotimes [_ 50] (observe/event! t {:type :nobody-listens}))
     (Thread/sleep 30)
     (is (= [:running] @seen))
     (deliver gate true)
@@ -846,15 +846,15 @@
         child (task/start! (task/->task :child (fn [_] @gate :ok)))]
     (testing "a cold parent"
       (let [parent (task/->task :parent (fn [_] nil))]
-        (is (= :error/task-not-running
-               (try (task/join!! parent child) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+        (is (= :task/not-running
+               (try (task/join!! parent child) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))))
 
     (testing "a finished parent"
       (let [parent (doto (task/->task :parent (fn [_] nil)) (task/start!!))]
-        (is (= :error/task-not-running
-               (try (task/join!! parent child) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+        (is (= :task/not-running
+               (try (task/join!! parent child) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))))
 
-    (is (empty? @(:followers* child)) "and nobody was left reading the child")
+    (is (zero? (readers child)) "and nobody was left reading the child")
     (deliver gate true)))
 
 
@@ -862,11 +862,11 @@
   (let [child  (task/->task :child (fn [_] :ok))
         gate   (promise)
         parent (-> (task/->task :parent (fn [_] @gate nil))
-                   (task/with-reducer :joins (counting :join) 0)
+                   (observe/with-reducer :joins (counting :join) 0)
                    (task/start!))
-        type-of #(try (%) (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))]
-    (is (= :error/task-not-started (within #(type-of (fn [] (task/join!! child))))) "no waiting for a start")
-    (is (= :error/task-not-started (type-of #(task/join!! parent child {:progress-target 50}))))
+        label-of #(try (%) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))]
+    (is (= :task/not-started (within #(label-of (fn [] (task/join!! child))))) "no waiting for a start")
+    (is (= :task/not-started (label-of #(task/join!! parent child {:progress-target 50}))))
     (is (= 0 (:joins @parent)) "the parent heard of no join")
     (is (= :new (task/task->state child)) "and the child is not started for it")
     (deliver gate true)))
@@ -881,7 +881,7 @@
                                                 (fn [p] (task/join!! p child {:progress-target 100})
                                                   (:value @child)))))
                       (range 4))]
-    (is (settle #(= 4 (count @(:followers* child)))))
+    (is (settle #(= 4 (readers child))))
     (deliver gate true)
     (is (settle (fn [] (every? task/finished? parents))))
     (is (= [:ok :ok :ok :ok] (mapv task/result! parents)))
@@ -911,7 +911,7 @@
                                {:progress-target 90})
                              @hold-install
                              :installed))
-                         (task/with-reducer :highest
+                         (observe/with-reducer :highest
                            (fn [highest {:keys [type child]}]
                              (if (= :child type)
                                (max highest (get-in child [:progress :progress]))

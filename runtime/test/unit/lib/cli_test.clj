@@ -64,7 +64,9 @@
                   (progress! 10 "disks ok")
                   (throw boom))
         {:keys [out result]} (running #(cli/run-and-stream! install))]
-    (is (identical? boom (deref result 3000 :timeout)) "the body's own exception, thrown again")
+    (is (= ["the medium is faulty" :error/medium]
+           ((juxt ex-message (comp :type ex-data)) (deref result 3000 :timeout)))
+        "the task's error, thrown with what the body threw")
     (is (= {:type :error :path [:install] :message "the medium is faulty"}
            (last (lines out)))
         "the message alone: the failure holds a File, which would not read back")
@@ -94,4 +96,4 @@
 (deftest the-display-rethrows-a-failure
   (let [boom (ex-info "disk gone" {})
         {:keys [result]} (running #(cli/run-and-display! (flow :install (throw boom))))]
-    (is (identical? boom (deref result 3000 :timeout)))))
+    (is (= "disk gone" (ex-message (deref result 3000 :timeout))))))

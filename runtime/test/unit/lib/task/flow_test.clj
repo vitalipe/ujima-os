@@ -1,5 +1,6 @@
 (ns lib.task.flow-test
   (:require [clojure.test :refer [deftest is]]
+            [lib.observe :as observe]
             [lib.task :as task]
             [lib.task.flow :refer [flow <join! <step!]]))
 
@@ -61,12 +62,12 @@
     (is (= {:ok true} (task/result! t)))))
 
 
-(deftest a-flow-records-a-failing-body-and-keeps-its-exception
-  (let [boom (ex-info "boom" {:x 1})
-        t    (ran (flow :install (throw boom)))]
+(deftest a-flow-records-a-failing-body-as-its-error
+  (let [t (ran (flow :install (throw (ex-info "boom" {:x 1}))))]
     (is (= :error (:state @t)))
-    (is (= {:message "boom" :data {:x 1}} (:error @t)))
-    (is (identical? boom (try (task/result! t) (catch Throwable e e))))))
+    (is (= {:error :task/failed :message "boom" :x 1 :exception {:class "clojure.lang.ExceptionInfo"}}
+           (:error @t)))
+    (is (= "boom" (try (task/result! t) (catch clojure.lang.ExceptionInfo e (ex-message e)))))))
 
 
 (deftest progress!-in-a-flow-is-the-task's-progress
@@ -82,20 +83,20 @@
     (is (= :done (:state @t)))))
 
 
-(deftest error!-with-type-and-message-fails-the-flow-with-structured-data
+(deftest error!-with-a-label-and-a-message-fails-the-flow-with-that-error
   (let [after (atom false)
         t     (ran (flow :install
-                     (error! :error/bad-disk "bad disk")
+                     (error! :disk/bad "bad disk")
                      (reset! after true)))]
     (is (false? @after))
-    (is (= {:message "bad disk" :type :error/bad-disk :data {:type :error/bad-disk}}
+    (is (= {:error :disk/bad :message "bad disk" :exception {:class "clojure.lang.ExceptionInfo"}}
            (:error @t)))))
 
 
-(deftest error!-with-a-throwable-fails-the-flow-with-that-error
-  (let [boom (ex-info "boom" {:x 1})
-        t    (ran (flow :install (error! boom)))]
-    (is (identical? boom (try (task/result! t) (catch Throwable e e))))))
+(deftest error!-with-a-throwable-fails-the-flow-with-what-it-holds
+  (let [t (ran (flow :install (error! (ex-info "boom" {:error :disk/bad :x 1}))))]
+    (is (= {:error :disk/bad :message "boom" :x 1 :exception {:class "clojure.lang.ExceptionInfo"}}
+           (:error @t)))))
 
 
 (deftest <join!-evaluates-the-child-once-starts-it-joins-it-and-returns-it
@@ -174,8 +175,8 @@
                         (<join! 6 :boot boot)
                         (<join! 64 (flow :unpack-to-partition :root-hash))
                         (<step! 100 :record nil))
-                      (task/with-reducer :joins joins-seen [])
-                      (task/with-reducer :children children-seen [])))]
+                      (observe/with-reducer :joins joins-seen [])
+                      (observe/with-reducer :children children-seen [])))]
     (is (= :boot (name-of boot)) "the child's own snapshot says so")
     (is (= [:boot :unpack-to-partition :record] (:children @t))
         "without a name at the join, the one it was made with")
@@ -188,7 +189,7 @@
   (let [gate    (promise)
         running (task/start! (flow :read @gate))
         t       (ran (flow :land (<join! 100 running)))]
-    (is (= :error/task-running (get-in @t [:error :type])))
+    (is (= :task/running (get-in @t [:error :error])))
     (deliver gate :ok)
     (task/join!! running)))
 
@@ -209,23 +210,24 @@
   (let [after (atom false)
         t     (ran (flow :install
                      (<join! 6 :boot (flow :unpack-to-partition :boot-hash))
-                     (<join! 64 :root (flow :unpack-to-partition (error! :error/medium "the medium is faulty")))
+                     (<join! 64 :root (flow :unpack-to-partition (error! :disk/medium "the medium is faulty")))
                      (reset! after true)))]
     (is (false? @after))
-    (is (= {:message "the medium is faulty" :type :error/medium :data {:type :error/medium}} (:error @t)))
+    (is (= {:error :disk/medium :message "the medium is faulty" :exception {:class "clojure.lang.ExceptionInfo"}}
+           (:error @t)))
     (is (= 6 (get-in @t [:progress :progress])) "what the first step earned stays")))
 
 
 (deftest a-failed-child's-error-is-the-flow's-error
-  (let [boom  (ex-info "disk gone" {:type :disk/gone :disk "sda"})
+  (let [boom  (ex-info "disk gone" {:error :disk/gone :disk "sda"} (java.io.IOException. "I/O error"))
         child (flow :write (progress! 50 "half written") (throw boom))
         t     (ran (flow :install
                      (progress! 10 "before")
                      (<join! 60 :boot child)))]
     (is (= :error (:state @t)))
     (is (= {:progress 35 :message "half written"} (:progress @t)) "where the child left it")
-    (is (= (:error @child) (:error @t)) "the same error, as data")
-    (is (identical? boom (try (task/result! t) (catch Throwable e e))) "and the very same exception")))
+    (is (= :disk/gone (get-in @child [:error :error])))
+    (is (= (:error @child) (:error @t)) "the same error, the child's exception and its cause included")))
 
 
 (deftest a-flow-may-catch-a-failed-join-and-go-on
@@ -244,9 +246,14 @@
                        (<join! 90 (flow :unpack
                                     (<join! 85 :root-check
                                       (flow :check (throw boom)))))))]
-    (is (= {:message "the medium is faulty" :data {:image :root}} (:error @install))
+    (is (= {:error     :task/failed
+            :message   "the medium is faulty"
+            :image     :root
+            :exception {:class "clojure.lang.ExceptionInfo"}}
+           (:error @install))
         "three tasks deep, and the root holds the one error, once")
-    (is (identical? boom (try (task/result! install) (catch Throwable e e))))))
+    (is (= (dissoc (:error @install) :message)
+           (try (task/result! install) (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
 
 
 (deftest values-of-earlier-steps-are-read-from-their-handles
