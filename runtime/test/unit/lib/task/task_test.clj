@@ -92,14 +92,14 @@
 (deftest opts-given-at-the-start-go-over-the-task's-own
   (let [gate (promise)
         t    (-> (task/->task :unpack-to-partition (fn [_] @gate :ok))
-                 (task/with-reducer :trace (task/recorder 10)))
+                 (task/with-reducer :timeline task/timeline))
         id   (get-in @t [:opts :id])]
     (is (= {:id id :name :unpack-to-partition} (:opts @t)) "what it was made with, while cold")
 
     (task/start! t {:name :boot :slot :b})
     (is (= {:id id :name :boot :slot :b} (:opts @t)))
     (is (= {:type :started :opts {:id id :name :boot :slot :b}}
-           (dissoc (first (get-in @t [:trace :events])) :time))
+           (dissoc (first (:timeline @t)) :time))
         "every reducer gets them on the start")
 
     (task/event! t {:type :join :opts {:progress-target 50}})
@@ -522,35 +522,6 @@
     (is (= :new (task/task->state t)))))
 
 
-;; ── the recorder ────────────────────────────────────────────────────────────
-
-(deftest a-recorder-keeps-the-exact-trace
-  (let [t (-> (task/->task :install (fn [t] (task/progress! t 10 "a") (task/progress! t 20 "b") :ok))
-              (task/with-reducer :trace (task/recorder 100)))]
-    (task/start!! t)
-    (let [{:keys [events dropped]} (:trace @t)]
-      (is (= [{:type :started :opts (:opts @t)}
-              {:type :progress :progress 10 :message "a"}
-              {:type :progress :progress 20 :message "b"}
-              {:type :done :value :ok}]
-             (mapv #(dissoc % :time) events)))
-      (is (= 0 dropped))
-      (is (every? #(instance? java.time.Instant (:time %)) events))
-      (is (= (:time (first events)) (:started-at @t)) "one timestamp per event, shared by its readers")
-      (is (= (:time (last events)) (:finished-at @t))))))
-
-
-(deftest a-recorder-holds-its-limit-and-says-what-it-let-go
-  (let [t (-> (task/->task :install (fn [t] (dotimes [i 500] (task/progress! t (mod i 100) (str i))) :ok))
-              (task/with-reducer :trace (task/recorder 20)))]
-    (task/start!! t)
-    (let [{:keys [events dropped]} (:trace @t)]
-      (is (= 20 (count events)))
-      (is (= 482 dropped) "started + 500 + done, less the 20 kept")
-      (is (= :done (:type (last events))))
-      (is (= "499" (:message (last (butlast events))))))))
-
-
 ;; ── the timeline ────────────────────────────────────────────────────────────
 
 (defn- types [timeline]
@@ -566,7 +537,10 @@
             {:type :progress :progress 10 :message "a"}
             {:type :note}
             {:type :done :value :ok}]
-           (mapv #(dissoc % :time) (:timeline @t))))))
+           (mapv #(dissoc % :time) (:timeline @t))))
+    (is (every? #(instance? java.time.Instant (:time %)) (:timeline @t)))
+    (is (= (:time (first (:timeline @t))) (:started-at @t)) "one timestamp per event, shared by its readers")
+    (is (= (:time (peek (:timeline @t))) (:finished-at @t)))))
 
 
 (deftest a-joined-child-holds-one-entry-of-a-timeline-its-latest-snapshot
@@ -721,10 +695,10 @@
                                 (fn [p]
                                   (task/join!! p child {:progress-target 30})
                                   (progress-of p)))
-                   (task/with-reducer :trace (task/recorder 10)))]
+                   (task/with-reducer :timeline task/timeline))]
     (is (= :done (within #(:state (task/start!! parent)))))
     (is (= {:progress 30 :message "done"} (task/result! parent)))
-    (let [events (get-in @parent [:trace :events])]
+    (let [events (:timeline @parent)]
       (is (= [:started :join :child :done] (mapv :type events)))
       (is (= {:type :join :opts {:progress-target 30}} (dissoc (events 1) :time))
           "what the caller said of the join, and nothing of the child itself")

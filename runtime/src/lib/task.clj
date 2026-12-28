@@ -188,18 +188,6 @@
               :followers* (atom #{})))))
 
 
-(defn recorder
-  "A reducer that keeps the task's last `limit` events and counts the ones it let go:
-   `(with-reducer task :trace (recorder 100))` gives `{:events [...] :dropped 0}`."
-  [limit]
-  (fn [slot event]
-    (let [events  (conj (:events slot []) event)
-          dropped (:dropped slot 0)]
-      (if (> (count events) limit)
-        {:events (vec (rest events)) :dropped (inc dropped)}
-        {:events events :dropped dropped}))))
-
-
 (defn- same-child? [a b]
   (and (= :child (:type a) (:type b))
        (= (get-in a [:child :opts :id])
