@@ -105,8 +105,8 @@
   [facts task]
   (let [state (task->state task)]
     (case state
-      :mounted (merge facts {:state state} (:value @task))
-      :invalid (assoc facts :state state :reason (get-in @task [:error :message]))
+      :mounted (merge facts {:state state} (task/result! task))
+      :invalid (assoc facts :state state :reason (get-in @task [:state :message]))
       (assoc facts :state state))))
 
 

@@ -5,6 +5,7 @@
             [babashka.fs :as fs]
 
             [lib.io :refer [slurp-edn spit-edn!]]
+            [lib.task :as task]
             [lib.task.flow :refer [flow <step! <join!]]
 
             [lib.shell              :refer [$ result-or-fail!]]
@@ -456,10 +457,10 @@
        ;; read back once both are written: writing root must not have cost boot anything
        (<join! 65 :boot-check (check-partition! :boot boot-partition-path
                                                 (get-in mf [:boot :bytes])
-                                                (:value @boot)))
+                                                (task/result! boot)))
        (<join! 85 :root-check (check-partition! :root root-partition-path
                                                 (get-in mf [:root :bytes])
-                                                (:value @root)))
+                                                (task/result! root)))
 
        (<step! 97 :verify "fsck + grow the root fs"
          (sudo$! e2fsck    -fn [root-partition-path]) ;; fail on fs errors, don't attempt to fix

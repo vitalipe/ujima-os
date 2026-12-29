@@ -290,11 +290,11 @@
 (defn- snapshot->line
   "A snapshot as the one event it stands for. A failure sends its message alone: what
    else it holds may not print as EDN, and one unreadable line is a lost line."
-  [{:keys [state value error] {:keys [name]} :opts :as snapshot}]
+  [{{:keys [state value] failure :message} :state {:keys [name]} :opts :as snapshot}]
   (let [{:keys [progress message] :as said} (:progress snapshot)]
     (case state
       :done  {:type :done :path [name] :value value}
-      :error {:type :error :path [name] :message (:message error)}
+      :error {:type :error :path [name] :message failure}
       (if (= {:progress 0 :message nil} said)
         {:type :started :path [name]}
         {:type :progress :path [name] :progress progress :message message}))))

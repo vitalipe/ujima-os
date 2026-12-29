@@ -1,15 +1,15 @@
 (ns lib.task.observable
   "How a task is an observable: a plain one inside, and around it what a task takes.
 
-   A task is a state machine and `:state` is its state: `:new` until the start, then
-   `:running`, then `:done` or `:error`. A `:new` task takes only its start; `:done` and
-   `:error` take nothing; any other state takes every event."
+   A task is a state machine and `:state` holds its state, `{:state :new}` and so on:
+   `:new` until the start, then `:running`, then `:done` or `:error`. A `:new` task takes
+   only its start; `:done` and `:error` take nothing; any other state takes every event."
   (:require [lib.observe :as observe]))
 
 
 (defn takes?
   "Whether a task whose snapshot is `snapshot` takes `event`."
-  [{:keys [state]} {:keys [type]}]
+  [{{:keys [state]} :state} {:keys [type]}]
   (if (= :started type)
     (= :new state)
     (not (contains? #{:new :done :error} state))))
@@ -78,7 +78,7 @@
     (observe/with-reducer this slot f nil))
 
   (with-reducer [this slot f init]
-    (let [{:keys [state opts]} (observe/snapshot inner)]
+    (let [{{:keys [state]} :state opts :opts} (observe/snapshot inner)]
       (when (= :state slot)
         (throw
           (ex-info "A task's :state is its own"

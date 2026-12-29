@@ -14,7 +14,7 @@
 (defn- answer
   "LAST, or the current attempt's answer when it has one."
   [{:keys [attempt last]}]
-  (if (= :done (state-of attempt)) (:value @attempt) last))
+  (if (= :done (state-of attempt)) (task/result! attempt) last))
 
 
 (defrecord Probe [maker state*]   ; state* = {:attempt t :last v}

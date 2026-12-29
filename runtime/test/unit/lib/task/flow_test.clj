@@ -29,6 +29,12 @@
     (pred)))
 
 
+(defn- error-in
+  "The error a snapshot ended on: its state without the state's name."
+  [snapshot]
+  (dissoc (:state snapshot) :state))
+
+
 (defn- name-of [t]
   (get-in @t [:opts :name]))
 
@@ -57,16 +63,15 @@
 
 (deftest start!!-runs-a-flow-to-its-end-and-gives-the-final-snapshot
   (let [t (flow :install {:ok true})]
-    (is (= {:state :done :value {:ok true}}
-           (select-keys (task/start!! t) [:state :value])))
+    (is (= {:state :done :value {:ok true}} (:state (task/start!! t))))
     (is (= {:ok true} (task/result! t)))))
 
 
 (deftest a-flow-records-a-failing-body-as-its-error
   (let [t (ran (flow :install (throw (ex-info "boom" {:x 1}))))]
-    (is (= :error (:state @t)))
+    (is (= :error (task/task->state t)))
     (is (= {:error :task/failed :message "boom" :x 1 :exception {:class "clojure.lang.ExceptionInfo"}}
-           (:error @t)))
+           (error-in @t)))
     (is (= "boom" (try (task/result! t) (catch clojure.lang.ExceptionInfo e (ex-message e)))))))
 
 
@@ -80,7 +85,7 @@
     (is (= [{:progress 10 :message nil}
             {:progress 40 :message "partitioned"}]
            @seen))
-    (is (= :done (:state @t)))))
+    (is (= :done (task/task->state t)))))
 
 
 (deftest error!-with-a-label-and-a-message-fails-the-flow-with-that-error
@@ -90,13 +95,13 @@
                      (reset! after true)))]
     (is (false? @after))
     (is (= {:error :disk/bad :message "bad disk" :exception {:class "clojure.lang.ExceptionInfo"}}
-           (:error @t)))))
+           (error-in @t)))))
 
 
 (deftest error!-with-a-throwable-fails-the-flow-with-what-it-holds
   (let [t (ran (flow :install (error! (ex-info "boom" {:error :disk/bad :x 1}))))]
     (is (= {:error :disk/bad :message "boom" :x 1 :exception {:class "clojure.lang.ExceptionInfo"}}
-           (:error @t)))))
+           (error-in @t)))))
 
 
 (deftest <join!-evaluates-the-child-once-starts-it-joins-it-and-returns-it
@@ -105,7 +110,7 @@
         t         (ran (flow :install
                          (let [joined (<join! 90 (do (swap! evaluated inc) child))]
                            [(identical? child joined)
-                            (:value @joined)
+                            (task/result! joined)
                             (:progress @task*)])))]
     (is (= 1 @evaluated))
     (is (= [true 7 {:progress 90 :message "done"}] (task/result! t)))))
@@ -118,7 +123,7 @@
                               (progress! 50 "table written")
                               :partitioned)]
                    [(name-of step)
-                    (:value @step)
+                    (task/result! step)
                     (:progress @step)
                     (:progress @task*)])))]
     (is (= [:partition
@@ -137,7 +142,7 @@
                               (let [own (:progress @task*)]
                                 @gate
                                 own))]
-                   [(:opts @step) (:value @step)])))]
+                   [(:opts @step) (task/result! step)])))]
     (is (settle #(= {:progress 10 :message "fsck + grow the root fs"} (:progress @t)))
         "the parent shows it before the step has reported anything")
     (deliver gate true)
@@ -151,7 +156,7 @@
 (deftest a-step-whose-whole-body-is-a-string-returns-it
   (let [t (ran (flow :install
                  (let [step (<step! 100 :motto "just a value")]
-                   [(:value @step) (:progress @step)])))]
+                   [(task/result! step) (:progress @step)])))]
     (is (= ["just a value" {:progress 100 :message nil}] (task/result! t))
         "a title needs a body after it")))
 
@@ -166,7 +171,7 @@
                          (swap! names conj (name-of task*))))
                      (swap! names conj (name-of task*))))]
     (is (= [:install :partition :table :install] @names))
-    (is (= :done (:state @t)))))
+    (is (= :done (task/task->state t)))))
 
 
 (deftest a-name-given-at-the-join-is-the-name-the-child-starts-under
@@ -189,7 +194,7 @@
   (let [gate    (promise)
         running (task/start! (flow :read @gate))
         t       (ran (flow :land (<join! 100 running)))]
-    (is (= :task/running (get-in @t [:error :error])))
+    (is (= :task/running (get-in @t [:state :error])))
     (deliver gate :ok)
     (task/join!! running)))
 
@@ -199,8 +204,8 @@
         running (task/start! (flow :read (progress! 50 "asked") @gate (throw (ex-info "no answer" {}))))
         t       (task/start!
                   (flow :land
-                    (let [{:keys [state error]} (task/join!! task* running {:progress-span [0 80]})]
-                      [state (:message error) (:progress @task*)])))]
+                    (let [{:keys [state message]} (:state (task/join!! task* running {:progress-span [0 80]}))]
+                      [state message (:progress @task*)])))]
     (deliver gate :go)
     (task/join!! t)
     (is (= [:error "no answer" {:progress 40 :message "asked"}] (task/result! t)))))
@@ -214,7 +219,7 @@
                      (reset! after true)))]
     (is (false? @after))
     (is (= {:error :disk/medium :message "the medium is faulty" :exception {:class "clojure.lang.ExceptionInfo"}}
-           (:error @t)))
+           (error-in @t)))
     (is (= 6 (get-in @t [:progress :progress])) "what the first step earned stays")))
 
 
@@ -224,10 +229,10 @@
         t     (ran (flow :install
                      (progress! 10 "before")
                      (<join! 60 :boot child)))]
-    (is (= :error (:state @t)))
+    (is (= :error (task/task->state t)))
     (is (= {:progress 35 :message "half written"} (:progress @t)) "where the child left it")
-    (is (= :disk/gone (get-in @child [:error :error])))
-    (is (= (:error @child) (:error @t)) "the same error, the child's exception and its cause included")))
+    (is (= :disk/gone (get-in @child [:state :error])))
+    (is (= (:state @child) (:state @t)) "the same error, the child's exception and its cause included")))
 
 
 (deftest a-flow-may-catch-a-failed-join-and-go-on
@@ -236,7 +241,7 @@
                    (<join! 100 (flow :read (throw (ex-info "no answer" {}))))
                    (catch clojure.lang.ExceptionInfo e
                      (ex-message e)))))]
-    (is (= :done (:state @t)))
+    (is (= :done (task/task->state t)))
     (is (= "no answer" (task/result! t)))))
 
 
@@ -250,9 +255,9 @@
             :message   "the medium is faulty"
             :image     :root
             :exception {:class "clojure.lang.ExceptionInfo"}}
-           (:error @install))
+           (error-in @install))
         "three tasks deep, and the root holds the one error, once")
-    (is (= (dissoc (:error @install) :message)
+    (is (= (dissoc (error-in @install) :message)
            (try (task/result! install) (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
 
 
@@ -263,9 +268,9 @@
         t     (ran (flow :unpack
                      (let [boot (<join! 6 :boot (write "boot"))
                            root (<join! 64 :root (write "root"))]
-                       (<join! 65 :boot-check (check "boot" (:value @boot)))
-                       (<join! 85 :root-check (check "root" (:value @root))))
+                       (<join! 65 :boot-check (check "boot" (task/result! boot)))
+                       (<join! 85 :root-check (check "root" (task/result! root))))
                      nil))]
-    (is (= :done (:state @t)))
+    (is (= :done (task/task->state t)))
     (is (= [[:write "boot"] [:write "root"] [:check "boot" "boot-hash"] [:check "root" "root-hash"]]
            @order))))

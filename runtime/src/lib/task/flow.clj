@@ -59,7 +59,7 @@
 
    `target-progress` is the parent progress value the child should map to when
    it completes successfully. With `name`, the child is started under that
-   name. Returns the child task: `(:value @child)` is what it finished with. A
+   name. Returns the child task: `(task/result! child)` is what it finished with. A
    child that failed fails the flow with the child's error.
 
    A task that is already running is joined with `task/join!!`.

@@ -105,12 +105,12 @@
     (task/start!
       (flow :circle/land
 
-        (let [{:keys [state error]} (task/join!! task* attempt {:progress-span [0 100]})]
+        (let [{:keys [state message]} (:state (task/join!! task* attempt {:progress-span [0 100]}))]
           (when (= :error state)
             (log/warn "circle: could not read a peer"
                       {:id    id
                        :host  (:host args)
-                       :error (:message error)})))
+                       :error message})))
 
         (try (locking lock (act!) (project!))
              (catch Throwable e

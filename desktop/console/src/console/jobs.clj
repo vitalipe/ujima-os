@@ -104,11 +104,11 @@
 (defn- local-view
   "A local job's progress, its last message, and how it ended."
   [task]
-  (let [{:keys [value error] {:keys [progress message]} :progress} @task]
+  (let [{:keys [state] {:keys [progress message]} :progress} @task]
     (cond-> {:progress progress
              :message  message}
-      error (assoc :error (:message error))
-      value (assoc :result value))))
+      (= :error (:state state)) (assoc :error (:message state))
+      (:value state)            (assoc :result (:value state)))))
 
 
 (defn- job-view [{:keys [id task verb targets app local]}]
@@ -119,7 +119,7 @@
     (cond-> {:job      id
              :verb     verb
              :app      app
-             :finished (contains? #{:done :error} state)
+             :finished (contains? #{:done :error} (:state state))
              :peers    (into {}
                              (map (fn [peer]
                                     [peer (if-let [reply (get replies peer)]

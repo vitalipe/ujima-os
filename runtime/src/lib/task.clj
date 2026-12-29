@@ -8,17 +8,23 @@
      (def t (-> (->task :fetch f)
                 (observe/with-reducer :seen (fn [n _] (inc n)) 0)))
      (start! t)       ; the body runs on a thread of its own
-     @t               ; => {:opts {:name :fetch} :state :running
+     @t               ; => {:opts {:name :fetch} :state {:state :running}
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
      (join!! t)       ; waits for the end, gives the final snapshot
      (result! t)      ; the value, or the task's error thrown
      (start!! t)      ; start! and join!! in one
 
-   The built-in slots are `:opts`, `:state`, `:value`, `:error`, `:progress`,
-   `:started-at` and `:finished-at`. A reducer added on one of them replaces it,
-   except `:state`, which is the task's own: `:new` until the start, then
-   `:running`, then `:done` or `:error`. A reducer can be added until the start."
+   The built-in slots are `:opts`, `:state`, `:progress`, `:started-at` and
+   `:finished-at`. A reducer added on one of them replaces it, except `:state`, which is
+   the task's own. A reducer can be added until the start.
+
+   `:state` holds the state and what belongs to it:
+
+     {:state :new}
+     {:state :running}
+     {:state :done  :value 7}
+     {:state :error :error :pack/unreadable :message \"…\" :path \"…\"}   ; the error, flat"
 
   (:require [clojure.core.async :as async]
             [lib.observe :as observe]
@@ -40,22 +46,12 @@
   (if (= :started (:type event)) (:opts event) opts))
 
 
-(defn- state [state {:keys [type]}]
+(defn- state [state {:keys [type] :as event}]
   (case type
-    :started :running
-    :done    :done
-    :error   :error
+    :started {:state :running}
+    :done    {:state :done :value (:value event)}
+    :error   (assoc (merge {:error :task/failed} (:error event)) :state :error)
     state))
-
-
-(defn- value [value event]
-  (if (= :done (:type event)) (:value event) value))
-
-
-(defn- error [error event]
-  (if (= :error (:type event))
-    (merge {:error :task/failed} (:error event))
-    error))
 
 
 (defn- started-at [at {:keys [type time]}]
@@ -68,7 +64,7 @@
 
 (defn- child-progress
   "SLOT with the child's own 0–100 mapped onto the span `[from target]`."
-  [slot [from target] {:keys [state] {child-% :progress message :message} :progress}]
+  [slot [from target] {{:keys [state]} :state {child-% :progress message :message} :progress}]
   (cond
     (nil? target)   slot
     (= :done state) {:progress (percent target) :message "done"}
@@ -96,9 +92,7 @@
   "The reducers every task starts with: slot -> [reducer initial-value]."
   [task-opts]
   {:opts        [opts task-opts]
-   :state       [state :new]
-   :value       [value nil]
-   :error       [error nil]
+   :state       [state {:state :new}]
    :progress    [progress {:progress 0 :message nil}]
    :started-at  [started-at nil]
    :finished-at [finished-at nil]})
@@ -113,9 +107,9 @@
 
 
 (defn task->state
-  "The task's state, as its `:state` slot has it: :new, :running, :done or :error."
+  "The task's state by name: :new, :running, :done or :error."
   [task]
-  (:state @task))
+  (get-in @task [:state :state]))
 
 
 (defn- task-name [task]
@@ -181,13 +175,13 @@
    the map, for one that ended :error, and `:task/not-finished` for one that has not
    ended. Never waits."
   [task]
-  (let [{:keys [state value error]} @task]
+  (let [{:keys [state value] :as end} (:state @task)]
     (case state
       :done  value
-      :error (throw (observable/error->ex error))
+      :error (throw (observable/error->ex (dissoc end :state)))
       (throw
         (ex-info "Task has not finished"
-                 {:error :task/not-finished :task (task-name task) :state state})))))
+                 {:error :task/not-finished :task (task-name task) :task-state state})))))
 
 
 (defn snapshots
@@ -211,7 +205,7 @@
               acc (f acc now)]
           (cond
             (reduced? acc)                           @acc
-            (contains? #{:done :error} (:state now)) acc
+            (contains? #{:done :error} (get-in now [:state :state])) acc
             :otherwise                               (recur acc now)))))))
 
 

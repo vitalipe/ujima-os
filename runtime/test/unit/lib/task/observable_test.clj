@@ -83,7 +83,7 @@
     (is (= {:error :task/state :task :install}
            (try (observe/with-reducer t :state (fn [state _] state) :paused)
                 (catch clojure.lang.ExceptionInfo e (ex-data e)))))
-    (is (= :done (:state (task/start!! t))) "and the task is as it was")))
+    (is (= :done (get-in (task/start!! t) [:state :state])) "and the task is as it was")))
 
 
 (deftest with-reducer-gives-the-task-to-use-from-then-on
@@ -96,4 +96,4 @@
     (is (= :install (get-in @extra [:opts :name])))
     (task/start!! extra)
     (is (= 1 (:dones @extra)))
-    (is (= :new (:state @base)))))
+    (is (= :new (task/task->state base)))))
