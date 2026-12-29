@@ -1,5 +1,6 @@
 (ns runner
   (:require [clojure.test :as test]
+            [lib.observe-test]
             [lib.task.observable-test]
             [lib.task.flow-test]
             [lib.task.task-test]
@@ -60,7 +61,8 @@
 
 
 (def test-namespaces
-  '[lib.task.observable-test
+  '[lib.observe-test
+    lib.task.observable-test
     lib.task.task-test
     lib.task.flow-test
     lib.task.probe-test

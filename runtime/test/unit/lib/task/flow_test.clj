@@ -137,7 +137,7 @@
                               (let [own (:progress @task*)]
                                 @gate
                                 own))]
-                   [(dissoc (:opts @step) :id) (:value @step)])))]
+                   [(:opts @step) (:value @step)])))]
     (is (settle #(= {:progress 10 :message "fsck + grow the root fs"} (:progress @t)))
         "the parent shows it before the step has reported anything")
     (deliver gate true)

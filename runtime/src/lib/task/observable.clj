@@ -1,13 +1,10 @@
 (ns lib.task.observable
-  "How a task is an observable: its state, its lock, and what it takes.
+  "How a task is an observable: a plain one inside, and around it what a task takes.
 
    A task is a state machine and `:state` is its state: `:new` until the start, then
    `:running`, then `:done` or `:error`. A `:new` task takes only its start; `:done` and
    `:error` take nothing; any other state takes every event."
   (:require [lib.observe :as observe]))
-
-
-(def next-id* (atom 0))
 
 
 (defn takes?
@@ -43,80 +40,45 @@
            (merge {:error :task/failed} (dissoc error :message))))
 
 
-(defn- reduce-slots
-  "`snapshot` after every reducer took `event` on its own slot. A reducer that throws
-   stops the step; with `spare?` it keeps what it had instead."
-  [reducers snapshot event spare?]
-  (reduce-kv
-    (fn [slots slot f]
-      (assoc slots slot
-             (try
-               (f (get snapshot slot) event)
-               (catch Throwable e
-                 (when-not spare?
-                   (throw
-                     (ex-info (str "Reducer " slot " failed on " (:type event) ": "
-                                   (or (ex-message e) (.getName (class e))))
-                              {:error :task/reducer-failed :slot slot :event event}
-                              e)))
-                 (get snapshot slot)))))
-    snapshot
-    reducers))
+(defn- guarded
+  "Reducer `f` of `slot`, whose throw says which slot and event it was. On the event that
+   ends the task for such a failure it keeps its slot instead, so that one always goes
+   through."
+  [slot f]
+  (fn [value event]
+    (try
+      (f value event)
+      (catch Throwable e
+        (if (= :task/reducer-failed (get-in event [:error :error]))
+          value
+          (throw
+            (ex-info (str "Reducer " slot " failed on " (:type event) ": "
+                          (or (ex-message e) (.getName (class e))))
+                     {:error :task/reducer-failed :slot slot :event event}
+                     e)))))))
 
 
-(defn- take!
-  "One event at a time: the gate, every reducer once and the publish, under the task's
-   lock. A reducer that throws ends the task with that failure, and the caller gets it
-   thrown; on that last event one that throws again keeps its slot."
-  [{:keys [reducers state*]} event]
-  (locking state*
-    (let [was      @state*
-          event    (assoc event :time (java.time.Instant/now))
-          ;; the same object when nothing changed: that is how a reader knows
-          publish! (fn [now] (when-not (= now was) (reset! state* now)))]
-      (when (takes? was event)
-        (try
-          (publish! (reduce-slots reducers was event false))
-          (catch clojure.lang.ExceptionInfo failure
-            (publish! (reduce-slots reducers
-                                    was
-                                    {:type :error :error (ex->error failure) :time (:time event)}
-                                    true))
-            (throw failure)))
-        event))))
-
-
-(defn- await-change
-  "The value of `state*` once it is not `seen`."
-  [state* seen]
-  (if-not (identical? seen @state*)
-    @state*
-    (let [changed (promise)
-          key     (Object.)]
-      (add-watch state* key (fn [_ _ _ now] (deliver changed now)))
-      (try
-        ;; it may have changed before the watch was on
-        (let [now @state*]
-          (if (identical? seen now) @changed now))
-        (finally
-          (remove-watch state* key))))))
-
-
-(defrecord UjimaTask [reducers   ;; slot -> reducer
-                      state*     ;; the snapshot; also the lock
-                      code]      ;; (fn [task]), the body
+(defrecord UjimaTask [inner   ;; the observable; also the lock
+                      code]   ;; (fn [task]), the body
   observe/Observable
-  (event! [this event]
-    (take! this event))
+  (event! [_ event]
+    (locking inner
+      (when (takes? (observe/snapshot inner) event)
+        (try
+          (observe/event! inner event)
+          (catch clojure.lang.ExceptionInfo failure
+            ;; a reducer failed: that ends the task, and the sender still gets it
+            (observe/event! inner {:type :error :error (ex->error failure)})
+            (throw failure))))))
 
   (next!! [_ seen]
-    (await-change state* seen))
+    (observe/next!! inner seen))
 
   (with-reducer [this slot f]
     (observe/with-reducer this slot f nil))
 
   (with-reducer [this slot f init]
-    (let [{:keys [state opts]} @state*]
+    (let [{:keys [state opts]} (observe/snapshot inner)]
       (when (= :state slot)
         (throw
           (ex-info "A task's :state is its own"
@@ -126,14 +88,10 @@
           (ex-info "Cannot add a reducer to a task that has started"
                    {:error :task/running :task (:name opts) :slot slot})))
       ;; a task of its own; use it in place of the one it came from
-      (assoc this
-             :reducers (assoc reducers slot f)
-             :state*   (atom (cond-> (assoc @state* slot init)
-                               (and (:id opts) (not= :opts slot))
-                               (assoc-in [:opts :id] (swap! next-id* inc)))))))
+      (assoc this :inner (observe/with-reducer inner slot (guarded slot f) init))))
 
   (snapshot [_]
-    @state*)
+    (observe/snapshot inner))
 
   clojure.lang.IDeref
   (deref [this]
@@ -143,6 +101,6 @@
 (defn task
   "A new task from `reducers`, slot -> [reducer initial-value], and its body `code`."
   [reducers code]
-  (->UjimaTask (update-vals reducers first)
-               (atom (update-vals reducers second))
+  (->UjimaTask (observe/->observable
+                 (into {} (map (fn [[slot [f init]]] [slot [(guarded slot f) init]])) reducers))
                code))

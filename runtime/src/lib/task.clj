@@ -8,7 +8,7 @@
      (def t (-> (->task :fetch f)
                 (observe/with-reducer :seen (fn [n _] (inc n)) 0)))
      (start! t)       ; the body runs on a thread of its own
-     @t               ; => {:opts {:id 7 :name :fetch} :state :running
+     @t               ; => {:opts {:name :fetch} :state :running
                       ;     :progress {:progress 40 :message \"…\"} :seen 3 …}
      (snapshots t)    ; a reducible of snapshots, ending with the final one
      (join!! t)       ; waits for the end, gives the final snapshot
@@ -144,19 +144,15 @@
   (contains? #{:done :error} (task->state task)))
 
 
-(defn- same-child? [a b]
-  (and (= :child (:type a) (:type b))
-       (= (get-in a [:child :opts :id])
-          (get-in b [:child :opts :id]))))
-
-
 (defn timeline
   "A reducer that keeps every event of the task, in order:
    `(observe/with-reducer task :timeline timeline)`. A joined child holds one entry, its latest
-   snapshot; a child with a timeline of its own brings it along in there."
+   snapshot; a child with a timeline of its own brings it along in there. Children joined
+   at the same moment share one entry."
   [events event]
   (let [events (or events [])]
-    (if (same-child? (peek events) event)
+    ;; a :join stands between two children joined one after the other
+    (if (= :child (:type event) (:type (peek events)))
       (conj (pop events) event)
       (conj events event))))
 
@@ -245,7 +241,7 @@
    what the code returns, or :error with what it throws. `opts` go over the task's own,
    and every reducer gets them on the `:started` event:
 
-     (start! t {:name :boot})   ; {:type :started :opts {:id 7 :name :boot}}
+     (start! t {:name :boot})   ; {:type :started :opts {:name :boot}}
 
    A `:title` in them is the progress message the task starts with.
 
@@ -322,4 +318,4 @@
 
    Construction does not execute `f`. Start the task with `start!` or `start!!`."
   [name f]
-  (observable/task (built-in {:id (swap! observable/next-id* inc) :name name}) f))
+  (observable/task (built-in {:name name}) f))

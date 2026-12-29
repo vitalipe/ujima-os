@@ -74,7 +74,7 @@
     (let [reads (mapv #(deref % 3000 :timeout) readers)]
       (is (every? number? reads) "none is left waiting")
       (is (every? #(<= 1 % (inc total)) reads)))
-    (is (zero? (count (.getWatches ^clojure.lang.Atom (:state* t)))) "and none leaves a watch behind")
+    (is (zero? (count (.getWatches ^clojure.lang.Atom (get-in t [:inner :state*])))) "and none leaves a watch behind")
     (deliver gate true)))
 
 
@@ -93,7 +93,6 @@
     (is (= 0 (:dones @extra)))
     (is (nil? (:last @bare)) "no initial value is nil")
     (is (not (contains? @base :dones)) "the one it came from is not touched")
-    (is (not= (get-in @base [:opts :id]) (get-in @extra [:opts :id])) "it has an id of its own")
     (is (= :install (get-in @extra [:opts :name])))
     (task/start!! extra)
     (is (= 1 (:dones @extra)))

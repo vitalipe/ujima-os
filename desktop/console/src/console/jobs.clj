@@ -14,7 +14,8 @@
 (def ^:private reply-timeout-ms 8500)   ;; a hair over the 8s command transport — a job never gives up first
 (def ^:private keep-jobs        32)
 
-(defonce ^:private jobs* (atom {}))   ;; job id -> {:task :verb :targets :app}
+(defonce ^:private jobs*    (atom {}))   ;; job id -> {:id :task :verb :targets :app}
+(defonce ^:private next-id* (atom 0))
 
 
 (defn- reply-status [reply] (if (map? reply) (:status reply) reply))
@@ -66,34 +67,34 @@
       nil)))
 
 
-(defn- job-id [t]
-  (get-in @t [:opts :id]))
-
-
-(defn- remember! [t entry]
-  (swap! jobs* (fn [jobs]
-                 (->> (assoc jobs (job-id t) entry)
-                      (sort-by key)
-                      (take-last keep-jobs)
-                      (into {})))))
+(defn- remember!
+  "Keeps ENTRY as a new job and returns its id."
+  [entry]
+  (let [id (swap! next-id* inc)]
+    (swap! jobs* (fn [jobs]
+                   (->> (assoc jobs id (assoc entry :id id))
+                        (sort-by key)
+                        (take-last keep-jobs)
+                        (into {}))))
+    id))
 
 
 (defn act!
   "Starts verb against targets on an async thread; returns the job id."
   [send! app verb targets args]
-  (let [t (-> (task/->task verb (fanout send! verb targets args))
-              (observe/with-reducer :replies replies {}))]
-    (remember! t {:task t :verb verb :targets targets :app app})
+  (let [t  (-> (task/->task verb (fanout send! verb targets args))
+               (observe/with-reducer :replies replies {}))
+        id (remember! {:task t :verb verb :targets targets :app app})]
     (task/start! t)
-    (job-id t)))
+    id))
 
 
 (defn run-local!
   "A cold lib.task the console runs itself — no peer, so no targets; its own progress is the view."
   [app verb t]
-  (remember! t {:task t :verb verb :targets [] :app app :local true})
-  (task/start! t)
-  (job-id t))
+  (let [id (remember! {:task t :verb verb :targets [] :app app :local true})]
+    (task/start! t)
+    id))
 
 
 (defn- shown-status [verb status]
@@ -110,18 +111,18 @@
       value (assoc :result value))))
 
 
-(defn- job-view [{:keys [task verb targets app local]}]
+(defn- job-view [{:keys [id task verb targets app local]}]
   (let [{:keys [replies state]} @task
         data    (into {} (keep (fn [[peer reply]]
                                  (when-let [d (reply-data reply)] [peer d])))
                       replies)]
-    (cond-> {:job      (job-id task)
+    (cond-> {:job      id
              :verb     verb
              :app      app
              :finished (contains? #{:done :error} state)
              :peers    (into {}
-                             (map (fn [id]
-                                    [id (if-let [reply (get replies id)]
+                             (map (fn [peer]
+                                    [peer (if-let [reply (get replies peer)]
                                           (shown-status verb (reply-status reply))
                                           :pending)]))
                              targets)}

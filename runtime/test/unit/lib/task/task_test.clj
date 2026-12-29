@@ -24,7 +24,7 @@
 (defn- readers
   "How many readers wait on T for its next snapshot."
   [t]
-  (count (.getWatches ^clojure.lang.Atom (:state* t))))
+  (count (.getWatches ^clojure.lang.Atom (get-in t [:inner :state*]))))
 
 
 (defn- counting
@@ -40,12 +40,11 @@
         t   (task/->task :install (fn [_] (reset! ran true)))]
 
     (is (task/task? t))
-    (is (integer? (get-in @t [:opts :id])))
     (is (= :new (task/task->state t)))
     (is (false? (task/finished? t)))
     (is (false? @ran) "made, not run")
 
-    (is (= {:opts        {:id (get-in @t [:opts :id]) :name :install}
+    (is (= {:opts        {:name :install}
             :state       :new
             :value       nil
             :error       nil
@@ -99,13 +98,12 @@
 (deftest opts-given-at-the-start-go-over-the-task's-own
   (let [gate (promise)
         t    (-> (task/->task :unpack-to-partition (fn [_] @gate :ok))
-                 (observe/with-reducer :timeline task/timeline))
-        id   (get-in @t [:opts :id])]
-    (is (= {:id id :name :unpack-to-partition} (:opts @t)) "what it was made with, while cold")
+                 (observe/with-reducer :timeline task/timeline))]
+    (is (= {:name :unpack-to-partition} (:opts @t)) "what it was made with, while cold")
 
     (task/start! t {:name :boot :slot :b})
-    (is (= {:id id :name :boot :slot :b} (:opts @t)))
-    (is (= {:type :started :opts {:id id :name :boot :slot :b}}
+    (is (= {:name :boot :slot :b} (:opts @t)))
+    (is (= {:type :started :opts {:name :boot :slot :b}}
            (dissoc (first (:timeline @t)) :time))
         "every reducer gets them on the start")
 
@@ -361,20 +359,21 @@
 
 (deftest a-reducer-that-throws-ends-the-task
   (testing "on an event of the body: the event is dropped, the task ends, the body gets the throw"
-    (let [caught (atom nil)
+    (let [caught (promise)
           t      (-> (task/->task :install
                                   (fn [t]
                                     (task/progress! t 10 "fine")
                                     (try
                                       (observe/event! t {:type :bad :n 1})
                                       (catch clojure.lang.ExceptionInfo e
-                                        (reset! caught [(:error (ex-data e)) (:state @t) (progress-of t)])
+                                        (deliver caught [(:error (ex-data e)) (:state @t) (progress-of t)])
                                         (throw e)))))
                      (observe/with-reducer :fragile
                        (fn [n event] (if (= :bad (:type event)) (throw (Exception. "no")) (inc n)))
                        0))]
       (task/start!! t)
-      (is (= [:task/reducer-failed :error {:progress 10 :message "fine"}] @caught)
+      ;; the task has ended by now; its body hears of it a moment later
+      (is (= [:task/reducer-failed :error {:progress 10 :message "fine"}] (deref caught 3000 :timeout))
           "ended already when the body hears of it")
       (let [{:keys [error]} @t]
         (is (= :task/reducer-failed (:error error)) "told apart from a body's own failure")
@@ -582,13 +581,18 @@
         "and so on down")))
 
 
-(deftest a-timeline-keeps-an-entry-for-each-child
-  (let [child (fn [id %] {:type :child :child {:opts {:id id} :progress {:progress %}}})
-        seen  (fn [events] (mapv (juxt #(get-in % [:child :opts :id]) #(get-in % [:child :progress :progress]))
+(deftest a-timeline-tells-children-apart-by-the-join-between-them
+  (let [join  {:type :join}
+        child (fn [name %] {:type :child :child {:opts {:name name} :progress {:progress %}}})
+        seen  (fn [events] (mapv (fn [{:keys [type child]}]
+                                   (if child [(get-in child [:opts :name]) (get-in child [:progress :progress])] type))
                                  (reduce task/timeline nil events)))]
-    (is (= [[1 60] [2 10]] (seen [(child 1 30) (child 1 60) (child 2 10)])) "one after the other")
-    (is (= [[1 30] [2 10] [1 60]] (seen [(child 1 30) (child 2 10) (child 1 60)]))
-        "two at once repeat, neither is overwritten")))
+    (is (= [:join [:a 60] :join [:b 10]]
+           (seen [join (child :a 30) (child :a 60) join (child :b 10)]))
+        "one after the other: an entry each, its latest snapshot")
+    (is (= [:join :join [:a 60]]
+           (seen [join join (child :a 30) (child :b 10) (child :a 60)]))
+        "two at the same moment share one entry")))
 
 
 ;; ── what a task holds ───────────────────────────────────────────────────────
@@ -612,7 +616,7 @@
 (defn bounded?
   "True when TASK holds only its snapshot: no slot larger than the 100 peers."
   [task]
-  (and (= #{:reducers :state* :code} (set (keys task)))
+  (and (= #{:inner :code} (set (keys task)))
        (every? #(or (not (coll? %)) (<= (count %) 100)) (vals @task))))
 
 

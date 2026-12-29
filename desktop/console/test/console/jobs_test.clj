@@ -27,7 +27,8 @@
   (let [event! observe/event!]
     (with-redefs [observe/event! (fn [t event]
                                 (let [taken (event! t event)]
-                                  (when (and taken (= :peer-result (:type event)))
+                                  ;; the task hands it on to the observable inside it
+                                  (when (and taken (task/task? t) (= :peer-result (:type event)))
                                     (swap! published conj (:peer event)))
                                   taken))]
       (f))))
