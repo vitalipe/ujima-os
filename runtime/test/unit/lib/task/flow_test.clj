@@ -180,9 +180,9 @@
     (is (= :boot (name-of boot)) "the child's own snapshot says so")
     (is (= [:boot :unpack-to-partition :record] (:children @t))
         "without a name at the join, the one it was made with")
-    (is (= [{:progress-target 6} {:progress-target 64} {:progress-target 100}]
+    (is (= [{:progress-span [0 6]} {:progress-span [6 64]} {:progress-span [64 100]}]
            (:joins @t))
-        "the join says only what the join is about")))
+        "each join starts where the flow stands")))
 
 
 (deftest <join!-starts-its-child-so-a-running-one-is-refused
@@ -199,7 +199,7 @@
         running (task/start! (flow :read (progress! 50 "asked") @gate (throw (ex-info "no answer" {}))))
         t       (task/start!
                   (flow :land
-                    (let [{:keys [state error]} (task/join!! task* running {:progress-target 80})]
+                    (let [{:keys [state error]} (task/join!! task* running {:progress-span [0 80]})]
                       [state (:message error) (:progress @task*)])))]
     (deliver gate :go)
     (task/join!! t)

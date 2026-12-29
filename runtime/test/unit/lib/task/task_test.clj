@@ -107,7 +107,7 @@
            (dissoc (first (:timeline @t)) :time))
         "every reducer gets them on the start")
 
-    (observe/event! t {:type :join :opts {:progress-target 50}})
+    (observe/event! t {:type :join :opts {:progress-span [0 50]}})
     (is (= :boot (get-in @t [:opts :name])) "a join's opts are the join's, not the task's")
     (deliver gate true)
     (is (settle #(task/finished? t)))))
@@ -545,7 +545,7 @@
 (deftest a-joined-child-holds-one-entry-of-a-timeline-its-latest-snapshot
   (let [gate   (promise)
         child  (task/->task :write (fn [t] (task/progress! t 30 "half") @gate (task/progress! t 60 "more") :ok))
-        parent (-> (task/->task :install (fn [t] (task/join!! t (task/start! child) {:progress-target 50}) :ok))
+        parent (-> (task/->task :install (fn [t] (task/join!! t (task/start! child) {:progress-span [0 50]}) :ok))
                    (observe/with-reducer :timeline task/timeline)
                    (task/start!))
         entry  #(peek (:timeline @parent))]
@@ -638,7 +638,7 @@
         parent (task/->task :parent
                             (fn [p]
                               (task/progress! p 10 "before")
-                              (task/join!! p (task/start! child) {:progress-target 50})
+                              (task/join!! p (task/start! child) {:progress-span [10 50]})
                               (progress-of p)))]
     (task/start! parent)
 
@@ -659,7 +659,7 @@
         parent (task/->task :parent
                             (fn [p]
                               (task/progress! p 10 "disks ok")
-                              (task/join!! p (task/start! child) {:progress-target 50})))]
+                              (task/join!! p (task/start! child) {:progress-span [10 50]})))]
     (task/start! parent)
     (is (settle #(= :running (:state @child))))
     (Thread/sleep 30)
@@ -677,7 +677,7 @@
                                          @gate
                                          :late)))
         _      (settle #(= 50 (get-in @child [:progress :progress])))
-        parent (-> (task/->task :parent (fn [p] (task/join!! p child {:progress-target 80}) nil))
+        parent (-> (task/->task :parent (fn [p] (task/join!! p child {:progress-span [0 80]}) nil))
                    (observe/with-reducer :joins (counting :join) 0)
                    (observe/with-reducer :updates (counting :child) 0)
                    (task/start!))]
@@ -697,16 +697,17 @@
                  (task/start!!))
         parent (-> (task/->task :parent
                                 (fn [p]
-                                  (task/join!! p child {:progress-target 30})
+                                  (task/join!! p child {:progress-span [0 30]})
                                   (progress-of p)))
                    (observe/with-reducer :timeline task/timeline))]
     (is (= :done (within #(:state (task/start!! parent)))))
     (is (= {:progress 30 :message "done"} (task/result! parent)))
     (let [events (:timeline @parent)]
       (is (= [:started :join :child :done] (mapv :type events)))
-      (is (= {:type :join :opts {:progress-target 30}} (dissoc (events 1) :time))
+      (is (= {:type :join :opts {:progress-span [0 30]}} (dissoc (events 1) :time))
           "what the caller said of the join, and nothing of the child itself")
-      (is (= {:type :child :child @child} (dissoc (events 2) :time))))))
+      (is (= {:type :child :opts {:progress-span [0 30]} :child @child} (dissoc (events 2) :time))
+          "and each of its child events says it again"))))
 
 
 (deftest the-progress-slot-shows-nothing-of-the-join-it-is-in
@@ -715,7 +716,7 @@
         parent (-> (task/->task :parent
                                 (fn [p]
                                   (task/progress! p 10 "before")
-                                  (task/join!! p (task/start! child) {:progress-target 50})))
+                                  (task/join!! p (task/start! child) {:progress-span [10 50]})))
                    (observe/with-reducer :joins (counting :join) 0)
                    (task/start!))]
     (is (settle #(= 1 (:joins @parent))))
@@ -725,6 +726,27 @@
     (is (settle #(task/finished? parent)))))
 
 
+(deftest every-child-event-says-its-own-span
+  (let [gate  (promise)
+        t     (task/start! (task/->task :parent (fn [_] @gate nil)))
+        child (fn [span %] {:type  :child
+                            :opts  (when span {:progress-span span})
+                            :child {:state :running :progress {:progress % :message (str %)}}})]
+    (observe/event! t (child [0 50] 50))
+    (is (= {:progress 25 :message "50"} (progress-of t)))
+
+    (observe/event! t (child [50 100] 50))
+    (is (= {:progress 75 :message "50"} (progress-of t)) "another join at the same moment, on a span of its own")
+
+    (observe/event! t (child [0 50] 100))
+    (is (= {:progress 50 :message "100"} (progress-of t)) "the first one again: nothing was kept from the second")
+
+    (observe/event! t (child nil 10))
+    (is (= {:progress 50 :message "100"} (progress-of t)) "a join that gave no span moves nothing")
+    (deliver gate true)
+    (is (settle #(task/finished? t)))))
+
+
 (deftest a-join-that-moves-nothing-publishes-nothing
   (let [gate     (promise)
         child    (task/->task :child (fn [_] @gate :ok))
@@ -732,7 +754,7 @@
         parent   (task/start! (task/->task :parent
                                            (fn [p]
                                              (deliver before @p)
-                                             (task/join!! p (task/start! child) {:progress-target 50}))))]
+                                             (task/join!! p (task/start! child) {:progress-span [0 50]}))))]
     (is (settle #(= :running (:state @child))))
     (Thread/sleep 30)
     (is (identical? (deref before 3000 nil) @parent)
@@ -779,9 +801,9 @@
         parent   (task/start!
                    (task/->task :parent
                                 (fn [p]
-                                  (task/join!! p (children 0) {:progress-target 30})
-                                  (task/join!! p (children 1) {:progress-target 60})
-                                  (task/join!! p (children 2) {:progress-target 100})
+                                  (task/join!! p (children 0) {:progress-span [0 30]})
+                                  (task/join!! p (children 1) {:progress-span [30 60]})
+                                  (task/join!! p (children 2) {:progress-span [60 100]})
                                   (mapv #(:value (deref %)) children))))]
 
     (is (settle #(= {:progress 15 :message "half of 0"} (progress-of parent)))
@@ -805,7 +827,7 @@
         gate   (promise)
         parent (task/start! (task/->task :parent
                                        (fn [p]
-                                         (task/join!! p (task/start! child) {:progress-target 40})
+                                         (task/join!! p (task/start! child) {:progress-span [0 40]})
                                          (task/progress! p 45 "on my own")
                                          @gate)))]
     (is (settle #(= {:progress 45 :message "on my own"} (progress-of parent))))
@@ -823,7 +845,7 @@
         parent (task/->task :install
                             (fn [p]
                               (task/progress! p 10 "before")
-                              (let [end (task/join!! p (task/start! child) {:progress-target 60})]
+                              (let [end (task/join!! p (task/start! child) {:progress-span [10 60]})]
                                 [(:state end) (get-in end [:error :message]) (progress-of p)])))]
     (is (= :done (:state (within #(task/start!! parent)))) "whether a failed child fails its parent is the parent's call")
     (is (= [:error "disk gone" {:progress 35 :message "half written"}] (task/result! parent))
@@ -870,7 +892,7 @@
                    (task/start!))
         label-of #(try (%) (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))]
     (is (= :task/not-started (within #(label-of (fn [] (task/join!! child))))) "no waiting for a start")
-    (is (= :task/not-started (label-of #(task/join!! parent child {:progress-target 50}))))
+    (is (= :task/not-started (label-of #(task/join!! parent child {:progress-span [0 50]}))))
     (is (= 0 (:joins @parent)) "the parent heard of no join")
     (is (= :new (task/task->state child)) "and the child is not started for it")
     (deliver gate true)))
@@ -882,7 +904,7 @@
         child   (task/start! (task/->task :child (fn [_] (swap! runs inc) @gate :ok)))
         parents (mapv (fn [i]
                         (task/start! (task/->task (keyword (str "parent-" i))
-                                                (fn [p] (task/join!! p child {:progress-target 100})
+                                                (fn [p] (task/join!! p child {:progress-span [0 100]})
                                                   (:value @child)))))
                       (range 4))]
     (is (settle #(= 4 (readers child))))
@@ -909,10 +931,10 @@
                                      (task/join!! unpack
                                                   (task/start!
                                                     (task/->task :check (fn [check] (task/progress! check 100 "checked"))))
-                                                  {:progress-target 3})
+                                                  {:progress-span [0 3]})
                                      (deliver checked true)
                                      @hold-unpack)))
-                               {:progress-target 90})
+                               {:progress-span [0 90]})
                              @hold-install
                              :installed))
                          (observe/with-reducer :highest

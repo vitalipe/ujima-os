@@ -67,8 +67,8 @@
 
 
 (defn- child-progress
-  "SLOT with the child's own 0–100 mapped onto SPAN, the stretch from `:from` to `:target`."
-  [slot {:keys [from target]} {:keys [state] {child-% :progress message :message} :progress}]
+  "SLOT with the child's own 0–100 mapped onto the span `[from target]`."
+  [slot [from target] {:keys [state] {child-% :progress message :message} :progress}]
   (cond
     (nil? target)   slot
     (= :done state) {:progress (percent target) :message "done"}
@@ -81,24 +81,15 @@
     :otherwise slot))
 
 
-(defn- progress
-  "The built-in progress reducer, made once per task: between a `:join` and the `:child`
-   events that follow it remembers where the task stood and where the join is to bring it."
-  []
-  (let [span (volatile! nil)]
-    (fn [slot event]
-      (case (:type event)
-        :started  (if-let [title (get-in event [:opts :title])]
-                    (assoc slot :message title)
-                    slot)
-        :progress {:progress (:progress event) :message (:message event)}
-        :done     {:progress 100 :message (:message slot)}
-        :join     (do
-                    (vreset! span {:from   (:progress slot)
-                                   :target (get-in event [:opts :progress-target])})
-                    slot)
-        :child    (child-progress slot @span (:child event))
-        slot))))
+(defn- progress [slot event]
+  (case (:type event)
+    :started  (if-let [title (get-in event [:opts :title])]
+                (assoc slot :message title)
+                slot)
+    :progress {:progress (:progress event) :message (:message event)}
+    :done     {:progress 100 :message (:message slot)}
+    :child    (child-progress slot (get-in event [:opts :progress-span]) (:child event))
+    slot))
 
 
 (defn- built-in
@@ -108,7 +99,7 @@
    :state       [state :new]
    :value       [value nil]
    :error       [error nil]
-   :progress    [(progress) {:progress 0 :message nil}]
+   :progress    [progress {:progress 0 :message nil}]
    :started-at  [started-at nil]
    :finished-at [finished-at nil]})
 
@@ -269,11 +260,12 @@
    With a running parent `task`, the parent's reducers hear of the join once, then of
    each child snapshot this call gets to see, the last one being the child's end:
 
-     {:type :join  :opts {:progress-target 6}}
-     {:type :child :child <the child's snapshot>}
+     {:type :join  :opts {:progress-span [0 6]}}
+     {:type :child :opts {:progress-span [0 6]} :child <the child's snapshot>}
 
-   `opts` is the caller's to fill. The built-in progress reducer maps the child's
-   progress onto the span up to `:progress-target`.
+   `opts` is the caller's to fill, and every one of those events carries it. The built-in
+   progress reducer maps the child's progress onto `:progress-span`, a `[from target]`
+   of the parent's own.
 
    Throws `:task/not-started` for a cold child, and `:task/not-running` when the parent
    is not running."
@@ -293,7 +285,7 @@
 
    (observe/event! task {:type :join :opts opts})
 
-   (run! #(observe/event! task {:type :child :child %})
+   (run! #(observe/event! task {:type :child :opts opts :child %})
          (snapshots child))
    @child))
 

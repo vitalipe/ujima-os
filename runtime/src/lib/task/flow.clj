@@ -45,10 +45,11 @@
 
 (defn join-child!
   "What `<join!` expands to: starts cold `child` with `start-opts`, joins it into `task`
-   with `join-opts` and returns it. A child that failed fails the flow: its error is
-   the flow's error."
-  [task child start-opts join-opts]
-  (task/join!! task (task/start! child start-opts) join-opts)
+   over the span from where `task` stands to `target` and returns it. A child that
+   failed fails the flow: its error is the flow's error."
+  [task child start-opts target]
+  (let [from (get-in @task [:progress :progress])]
+    (task/join!! task (task/start! child start-opts) {:progress-span [from target]}))
   (task/result! child)
   child)
 
@@ -65,10 +66,10 @@
 
    Must be used inside flow."
   ([target-progress child-expr]
-   `(join-child! ~'task* ~child-expr nil {:progress-target ~target-progress}))
+   `(join-child! ~'task* ~child-expr nil ~target-progress))
 
   ([target-progress name child-expr]
-   `(join-child! ~'task* ~child-expr {:name ~name} {:progress-target ~target-progress})))
+   `(join-child! ~'task* ~child-expr {:name ~name} ~target-progress)))
 
 
 (defmacro <step!
@@ -90,7 +91,7 @@
     `(join-child! ~'task*
                   (flow ~name ~@body)
                   ~(when title {:title title})
-                  {:progress-target ~target-progress})))
+                  ~target-progress)))
 
 
 (comment "example"

@@ -105,7 +105,7 @@
     (task/start!
       (flow :circle/land
 
-        (let [{:keys [state error]} (task/join!! task* attempt {:progress-target 100})]
+        (let [{:keys [state error]} (task/join!! task* attempt {:progress-span [0 100]})]
           (when (= :error state)
             (log/warn "circle: could not read a peer"
                       {:id    id
